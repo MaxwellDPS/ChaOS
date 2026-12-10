@@ -145,6 +145,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
     line='$(call inherit-product, vendor/chaos/chaos.mk)'
     grep -qF "$line" "$pmk" || printf '\n# ChaOS\n%s\n' "$line" >> "$pmk"
     echo "overlay added to $pmk"
+    bash /build/chaos/remote/shannon.sh "$dev" "$SRC" "${SHANNON_DIAG:-0}"
     lunch "$dev-cur-user"
 
     phase "$dev: build"

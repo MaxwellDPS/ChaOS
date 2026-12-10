@@ -47,6 +47,21 @@ Debuggable APKs are refused unless you pass `--allow-debuggable`: a debuggable a
 permissions lets anyone with adb run code with those permissions. Use release builds for real releases.
 APKs are gitignored (they're too large for GitHub) and `app.json` is tracked.
 
+### Shannon modem diagnostics (`SHANNON_DIAG=1`)
+
+For signals-analysis apps like Flock-You that read the Samsung Shannon modem's diagnostic stream
+(`/dev/umts_dm0`, Pixel 6 and later). Off by default. With it on, `remote/shannon.sh`:
+
+- gives only `/dev/umts_dm0` its own SELinux type, `chaos_shannon_diag_device`. Stock policy shares
+  `radio_device` with the modem's control nodes, and AOSP forbids system apps from opening that.
+- re-grants the new type to every vendor modem service that had access through `radio_device`,
+  generated from the device's own policy so the modem keeps working
+- lets platform-signed apps (`platform_app`) open and read it, read-only
+- changes the node's mode from 0660 to 0664 so the app isn't stopped by Unix permissions
+
+This weakens a deliberate AOSP boundary: any compromised platform-signed app could read raw modem
+diagnostics. `SHANNON_DIAG=0` reverts every change on the next build.
+
 ## Iterating
 
 ```sh
