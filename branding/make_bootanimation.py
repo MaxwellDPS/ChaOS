@@ -156,8 +156,6 @@ def scramble_intro(text, size, fps, intro_s, rng, mask):
             surge = rng.random() < 0.25 * (1 - u) + 0.05  # random re-surges keep it alive
             amp = p * (1.0 if surge else rng.uniform(0.35, 0.7))
             img = glitch(img, int(3 + 44 * amp), rng, slices=int(2 + 22 * amp))
-            if u < 0.12 and rng.random() < 0.5:  # inverted flashes as the hit lands
-                img = ImageChops.invert(img)
         elif t >= hit_at + hit_len:
             img = glitch(img, 3, rng)  # matches the loop's opening frame
         elif flash:
