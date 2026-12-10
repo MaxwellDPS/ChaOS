@@ -1,0 +1,17 @@
+// ChaOS Wi-Fi monitor-mode service (Pixel 9 family). See chaos_wifimon.c for the contract.
+cc_binary {
+    name: "chaos_wifimon",
+    product_specific: true,
+    srcs: ["chaos_wifimon.c"],
+    init_rc: ["chaos_wifimon.rc"],
+    shared_libs: ["libcutils", "liblog"],
+    cflags: ["-Wall", "-Werror", "-Wno-unused-parameter"],
+}
+
+// adb-side test client: adb exec-out chaos_wifimon_test -t 30 "START ..." > cap.pcap
+cc_binary {
+    name: "chaos_wifimon_test",
+    product_specific: true,
+    srcs: ["chaos_wifimon_test.c"],
+    cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
+}

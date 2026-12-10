@@ -1,0 +1,8 @@
+# ChaOS Wi-Fi monitor-mode service. Root uid is needed for `cmd wifi` (Wi-Fi off/on around a
+# capture); capabilities are limited to NET_ADMIN + NET_RAW and SELinux confines the rest.
+service chaos_wifimon /product/bin/chaos_wifimon
+    class main
+    user root
+    group root wifi inet net_admin net_raw
+    capabilities NET_ADMIN NET_RAW
+    socket chaos_wifi_monitor stream 0666 system system

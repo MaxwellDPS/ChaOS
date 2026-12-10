@@ -29,3 +29,12 @@ $(call inherit-product-if-exists, vendor/chaos/apps/apps.mk)
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.chaos.name=$(CHAOS_OS_NAME) \
     ro.chaos.base=GrapheneOS
+
+# Wi-Fi monitor-mode service (WIFI_MONITOR=1; remote/wifimon.sh writes .enabled). Pixel 9 family
+# only: their bcmdhd4390 firmware has monitor mode, Pixel 8's 4398 firmware does not.
+ifneq ($(wildcard vendor/chaos/wifimon/.enabled),)
+ifneq ($(filter komodo caiman comet tokay,$(PRODUCT_DEVICE)),)
+PRODUCT_PACKAGES += chaos_wifimon chaos_wifimon_test
+PRODUCT_PRIVATE_SEPOLICY_DIRS += vendor/chaos/sepolicy/private
+endif
+endif

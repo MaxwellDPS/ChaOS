@@ -115,6 +115,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
   bash "$SCAFFOLD/remote/ble_screenoff.sh" "$SRC"
   bash "$SCAFFOLD/remote/radio_screenoff.sh" "$SRC"
   bash "$SCAFFOLD/remote/wifi_idle.sh" "$SRC"
+  bash "$SCAFFOLD/remote/wifimon.sh" "$SRC" "${WIFI_MONITOR:-0}" "${WIFI_MONITOR_SHELL:-0}"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
 
@@ -159,6 +160,8 @@ for tag in "${!TAG_DEVICES[@]}"; do
       rm -rf out
     fi
     mkdir -p out && echo "$dev" > out/.chaos_dev
+    # Fail fast on the ChaOS daemon + SELinux policy before the long build.
+    if [[ -f vendor/chaos/wifimon/.enabled ]]; then m selinux_policy chaos_wifimon chaos_wifimon_test; fi
     m target-files-package
     m otatools-package
 

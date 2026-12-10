@@ -129,6 +129,23 @@ Host these on `UPDATE_URL` (any static server): `<dev>-ota_update-<BUILD>.zip`,
 `<dev>-factory-<BUILD>.zip(.sig)` and the `<dev>-stable/beta/testing` metadata files from the
 release dir.
 
+## Wi-Fi monitor mode (WIFI_MONITOR=1, Pixel 9 family)
+
+`vendor/chaos/wifimon` adds `chaos_wifimon`, a small root daemon (NET_ADMIN/NET_RAW only, own
+SELinux domain) that puts the bcmdhd4390 chip into monitor mode for platform-signed apps
+(Flock-You) over `/dev/socket/chaos_wifi_monitor`: `HELLO 1`, `START channels=... dwell_ms=...
+snaplen=...`, then a radiotap pcap stream; `HOP`/`LOCK`/`STOP` while streaming. It also sends
+single public action frames on request (`ACTION freq= dst= body=`, ACK reported back), which the
+app keeps behind its authorization gate.
+
+While a capture runs the phone has no Wi-Fi connection. The daemon saves the Wi-Fi state in
+`persist.chaos.wifimon.restore` first and puts it back when the client stops, disconnects or
+dies, when the daemon restarts, or on the next boot. Data frames are cut to the 802.11 header.
+Pixel 8 is left out: its stock firmware has no monitor mode.
+
+Test from a computer (test images built with `WIFI_MONITOR_SHELL=1` only): `adb exec-out chaos_wifimon_test -t 30 "START channels=2412,2437,2462
+dwell_ms=500" > cap.pcap`, then open cap.pcap in Wireshark. Daemon log: `adb logcat -s chaos_wifimon`.
+
 ## Known limits (release 1)
 
 - Prebuilt apps (Vanadium, etc.) and the build fingerprint still say GrapheneOS.

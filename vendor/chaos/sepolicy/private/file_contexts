@@ -1,0 +1,2 @@
+/product/bin/chaos_wifimon      u:object_r:chaos_wifimon_exec:s0
+/dev/socket/chaos_wifi_monitor  u:object_r:chaos_wifimon_socket:s0
