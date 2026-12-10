@@ -131,7 +131,11 @@ fetch() {
   load_run
   mkdir -p releases logs
   info "downloading releases"
-  rsync -a --partial --progress -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" releases/
+  # img/install zips are skipped by default: the factory zip carries the same images and is what
+  # the flasher and flash-all use. FETCH_ALL=1 downloads everything.
+  local skip=(--exclude '*-img-*.zip' --exclude '*-install-*.zip' --exclude '*-install-*.zip.sig')
+  [[ ${FETCH_ALL:-0} == 1 ]] && skip=()
+  rsync -a --partial --progress ${skip[@]+"${skip[@]}"} -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" releases/
   rsh 'cat /build/build.log' > "logs/build-$(date +%Y%m%d-%H%M%S).log" || true
   if rsh 'test -f /build/keys/.new'; then
     get_passphrase
@@ -663,12 +667,17 @@ host_sync() {
     done
     ls "$rel"/"$dev"-incremental-*-"$b".zip >/dev/null 2>&1 && files+=("$rel"/"$dev"-incremental-*-"$b".zip)
   done
-  info "uploading ${#files[@]} release files (unchanged files are skipped)"
-  hrsync -a --partial --progress "${files[@]}" "root@$HOST_IP:/srv/chaos/www/"
-  hrsync -a "$stage/" "root@$HOST_IP:/srv/chaos/www/"
-  # Drop zips from older builds.
-  local keep; keep=$(for f in "${files[@]}"; do basename "$f"; done | tr '\n' ' ')
-  hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing old \$z\"; rm -f -- \"\$z\";; esac; done; chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
+  # Order matters on a small disk: prune zips of older builds first, then upload the new zips,
+  # and only then the Updater metadata + releases.json that point at them. (During the upload,
+  # the old metadata points at deleted files, so updates/installs 404 until it finishes.)
+  local keep zips=() meta=() f
+  keep=$(for f in "${files[@]}"; do basename "$f"; done | tr '\n' ' ')
+  for f in "${files[@]}"; do [[ $f == *.zip || $f == *.zip.sig ]] && zips+=("$f") || meta+=("$f"); done
+  hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing old \$z\"; rm -f -- \"\$z\";; esac; done"
+  info "uploading ${#zips[@]} release zips (unchanged files are skipped)"
+  hrsync -a --partial --progress "${zips[@]}" "root@$HOST_IP:/srv/chaos/www/"
+  hrsync -a "${meta[@]}" "$stage/" "root@$HOST_IP:/srv/chaos/www/"
+  hsh "chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
   [[ -n $HOST_DOMAIN ]] && info "published: https://$HOST_DOMAIN/"
 }
 
