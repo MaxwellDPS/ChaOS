@@ -138,7 +138,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
     fi
 
     phase "$dev: lunch + overlay"
-    lunch "$dev-cur-user"
+    lunch "$dev-cur-${BUILD_VARIANT:-user}"
     # Android 17 (soong-only) no longer reports PRODUCT_MAKEFILE; adevtool writes it here.
     pmk=vendor/google_devices/$dev/$dev.mk
     if [[ ! -f $pmk ]]; then
@@ -150,7 +150,8 @@ for tag in "${!TAG_DEVICES[@]}"; do
     grep -qF "$line" "$pmk" || printf '\n# ChaOS\n%s\n' "$line" >> "$pmk"
     echo "overlay added to $pmk"
     bash /build/chaos/remote/shannon.sh "$dev" "$SRC" "${SHANNON_DIAG:-0}"
-    lunch "$dev-cur-user"
+    bash /build/chaos/remote/dmd.sh "$dev" "$SRC" "${DMD:-1}"
+    lunch "$dev-cur-${BUILD_VARIANT:-user}"
 
     phase "$dev: build"
     # Incremental only works for one device per run: two devices' out/ dirs don't fit on 400 GB.
@@ -161,7 +162,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
     fi
     mkdir -p out && echo "$dev" > out/.chaos_dev
     # Fail fast on the ChaOS daemon + SELinux policy before the long build.
-    if [[ -f vendor/chaos/wifimon/.enabled ]]; then m selinux_policy chaos_wifimon chaos_wifimon_test; fi
+    if [[ -f vendor/chaos/wifimon/.enabled ]]; then m selinux_policy chaos_wifimon chaos_wifimon_test; else m selinux_policy; fi
     m target-files-package
     m otatools-package
 

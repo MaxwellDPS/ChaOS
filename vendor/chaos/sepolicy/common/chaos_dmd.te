@@ -1,0 +1,4 @@
+# persist.chaos.dmd: stops/starts the vendor DM-daemon (remote/dmd.sh). adb shell and
+# platform-signed apps (chaos_dmd_clients.te, generated) may set it; init acts on it.
+product_internal_prop(chaos_dmd_prop)
+set_prop(shell, chaos_dmd_prop)

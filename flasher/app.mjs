@@ -165,7 +165,7 @@ $("b-connect").onclick = () => guard(async () => {
     throw new Error(`no ChaOS build for '${product}'. Builds available for: ${have}`);
   }
   $("install-what").innerHTML =
-    `Installs ChaOS build <b>${esc(rel.build)}</b> for the ${esc(DEVICE_NAMES[product] || product)} (${gb(rel.size)} download from this computer).`;
+    `Installs ChaOS build <b>${esc(rel.build)}</b> for the ${esc(DEVICE_NAMES[product] || product)} (${gb(rel.size)} download).`;
   $("fingerprint").textContent = rel.fingerprint || "unknown";
   status(`<strong>${esc(DEVICE_NAMES[product] || product)} connected.</strong>`, 0.04);
   goTo(unlocked ? "install" : "unlock");
