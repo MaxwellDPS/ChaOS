@@ -114,6 +114,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
   bash "$SCAFFOLD/remote/brand.sh" "$SRC" "$OS_NAME" "$UPDATE_URL"
   bash "$SCAFFOLD/remote/ble_screenoff.sh" "$SRC"
   bash "$SCAFFOLD/remote/radio_screenoff.sh" "$SRC"
+  bash "$SCAFFOLD/remote/wifi_idle.sh" "$SRC"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
 
