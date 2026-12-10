@@ -113,6 +113,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
   [[ -d $SRC/vendor/chaos/rro ]] && echo "resource overlays: $(cd "$SRC/vendor/chaos/rro" && find . -type f | tr '\n' ' ')"
   bash "$SCAFFOLD/remote/brand.sh" "$SRC" "$OS_NAME" "$UPDATE_URL"
   bash "$SCAFFOLD/remote/ble_screenoff.sh" "$SRC"
+  bash "$SCAFFOLD/remote/radio_screenoff.sh" "$SRC"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
 
