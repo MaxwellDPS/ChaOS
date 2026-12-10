@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Build an Android bootanimation.zip for ChaOS.
 
-Default: a generated animation. Coloured noise particles swirl in from random
-positions and lock into the word "ChaOS" (part0, plays once), then the logo
-idles with an RGB-split glitch (part1, loops until boot completes).
+Default: a generated animation. Each letter of "ChaOS" scrambles through random
+glyphs and decodes in turn, left to right; once the word settles it takes one
+hard glitch hit (part0, plays once), then the logo idles with an RGB-split
+glitch (part1, loops until boot completes). --style particles keeps the older
+intro: coloured particles swirl in and lock into the word.
 
 Or pass --video to convert your own clip (needs ffmpeg). The first --intro
 seconds become part0 and the rest loops as part1.
@@ -39,17 +41,23 @@ def load_font(size):
     return ImageFont.load_default(size=size)
 
 
-def text_mask(text, size):
-    """White-on-black mask of the logo, centred in a size x size canvas."""
-    mask = Image.new("L", (size, size), 0)
-    d = ImageDraw.Draw(mask)
+def text_layout(text, size):
+    """Font and top-left origin that centre the logo in a size x size canvas."""
+    d = ImageDraw.Draw(Image.new("L", (1, 1)))
     fsize = size // 4
     font = load_font(fsize)
     while d.textlength(text, font=font) > size * 0.82:
         fsize -= 4
         font = load_font(fsize)
     l, t, r, b = d.textbbox((0, 0), text, font=font)
-    d.text(((size - (r - l)) / 2 - l, (size - (b - t)) / 2 - t), text, font=font, fill=255)
+    return font, ((size - (r - l)) / 2 - l, (size - (b - t)) / 2 - t)
+
+
+def text_mask(text, size):
+    """White-on-black mask of the logo, centred in a size x size canvas."""
+    mask = Image.new("L", (size, size), 0)
+    font, origin = text_layout(text, size)
+    ImageDraw.Draw(mask).text(origin, text, font=font, fill=255)
     return mask
 
 
@@ -73,9 +81,75 @@ def ease(t):
     return 1 - (1 - t) ** 3
 
 
-def generate(text, size, fps, intro_s, loop_s, seed):
+LOGO = (235, 255, 245)
+GLYPHS = "!<>-_/\\[]{}=+*^?#%&@$~:;|0123456789ABCDEFXZ"
+
+
+def scramble_intro(text, size, fps, intro_s, rng, mask):
+    """Cipher decode: every letter cycles random glyphs, then locks in turn, left to
+    right, with a flash; the settled word takes one hard glitch hit."""
+    font, (ox, oy) = text_layout(text, size)
+    adv = font.getlength("M")  # monospace: every glyph has the same advance
+    n, frames = len(text), []
+    total = int(intro_s * fps)
+    sec = lambda f: f / fps
+    # timings scale with --intro (tuned for 3 s)
+    k = intro_s / 3.0
+    appear = [k * (0.25 + 0.07 * i) for i in range(n)]
+    lock = [k * (0.95 + 0.26 * i) for i in range(n)]
+    hit_at, hit_len = k * 2.3, k * 0.45
+    cur = {i: rng.choice(GLYPHS) for i in range(n)}
+    col = {i: rng.choice(PALETTE) for i in range(n)}
+    for f in range(total):
+        t = sec(f)
+        img = Image.new("RGB", (size, size), (0, 0, 0))
+        d = ImageDraw.Draw(img)
+        flash = False
+        if t < appear[0]:  # blinking cursor before the decode starts
+            if (f // 6) % 2 == 0:
+                d.text((ox, oy), "_", font=font, fill=PALETTE[0])
+        for i, ch in enumerate(text):
+            x = ox + i * adv
+            if t < appear[i]:
+                continue
+            if t >= lock[i]:
+                since = t - lock[i]
+                if since < 3 / fps:  # lock flash
+                    flash = True
+                    d.text((x, oy), ch, font=font, fill=PALETTE[0])
+                else:
+                    d.text((x, oy), ch, font=font, fill=LOGO)
+                continue
+            if f % 2 == 0:  # new random glyph every other frame
+                cur[i] = rng.choice(GLYPHS)
+                col[i] = rng.choice(PALETTE)
+            # letters close to locking glimpse their real character
+            if lock[i] - t < 0.25 * k and rng.random() < 0.35:
+                cur[i] = ch
+            fade = min(1.0, (t - appear[i]) / (0.15 * k))
+            d.text((x, oy), cur[i], font=font, fill=tuple(int(c * (0.45 + 0.55 * fade)) for c in col[i]))
+        if t >= lock[-1] + 3 / fps:  # settled: draw the exact logo the loop uses
+            img = Image.new("RGB", (size, size), (0, 0, 0))
+            img.paste(LOGO, (0, 0), mask)
+        if hit_at <= t < hit_at + hit_len:  # one hard glitch hit, decaying
+            p = 1 - (t - hit_at) / hit_len
+            img = glitch(img, int(4 + 40 * p * p), rng, slices=int(4 + 18 * p))
+            if p > 0.8:  # brief inverted flash on the first frames of the hit
+                img = ImageChops.invert(img) if rng.random() < 0.5 else img
+        elif t >= hit_at + hit_len:
+            img = glitch(img, 3, rng)  # matches the loop's opening frame
+        elif flash:
+            img = glitch(img, 4, rng, slices=2)
+        frames.append(img)
+    return frames
+
+
+def generate(text, size, fps, intro_s, loop_s, seed, style="scramble"):
     rng = random.Random(seed)
     mask = text_mask(text, size)
+    if style == "scramble":
+        intro = scramble_intro(text, size, fps, intro_s, rng, mask)
+        return intro, idle_loop(mask, size, fps, loop_s, rng)
     px = mask.load()
     step = max(3, size // 270)
     targets = [(x, y) for y in range(0, size, step) for x in range(0, size, step) if px[x, y] > 128]
@@ -121,8 +195,13 @@ def generate(text, size, fps, intro_s, loop_s, seed):
             img = glitch(img, int(18 * (1 - k)) + 2, rng, slices=int(10 * (1 - k)))
         intro.append(img)
 
+    return intro, idle_loop(mask, size, fps, loop_s, rng)
+
+
+def idle_loop(mask, size, fps, loop_s, rng):
+    base = Image.new("RGB", (size, size), (0, 0, 0))
+    base.paste(LOGO, (0, 0), mask)
     loop, n_loop = [], int(loop_s * fps)
-    base = logo_frame()
     for f in range(n_loop):
         phase = f / n_loop
         shift = 2 + int(3 * (0.5 + 0.5 * math.sin(phase * 2 * math.pi)))
@@ -133,7 +212,7 @@ def generate(text, size, fps, intro_s, loop_s, seed):
         y = int(phase * size)
         d.rectangle([0, y, size, y + size // 60], fill=(0, 255, 170, 28))
         loop.append(img)
-    return intro, loop
+    return loop
 
 
 def from_video(video, size, fps, intro_s):
@@ -181,6 +260,8 @@ def main():
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--intro", type=float, default=3.0, help="seconds of part0")
     ap.add_argument("--loop", type=float, default=2.0, help="seconds of looping part1 (generated mode)")
+    ap.add_argument("--style", choices=["scramble", "particles"], default="scramble",
+                    help="generated intro: cipher-decode scramble (default) or swirling particles")
     ap.add_argument("--seed", type=int, default=0xC4A05)
     ap.add_argument("--video", type=Path, help="convert this clip instead of generating")
     ap.add_argument("--zip", type=Path, help="use a ready-made bootanimation.zip (validated, copied as-is)")
@@ -205,7 +286,7 @@ def main():
     if a.video:
         intro, loop = from_video(a.video, a.size, a.fps, a.intro)
     else:
-        intro, loop = generate(a.text, a.size, a.fps, a.intro, a.loop, a.seed)
+        intro, loop = generate(a.text, a.size, a.fps, a.intro, a.loop, a.seed, a.style)
     desc = write_zip(a.out, a.size, a.fps, intro, loop)
     src_file.write_text(f"video:{a.video.name}\n" if a.video else f"text:{a.text}\n")
     print(f"wrote {a.out} ({a.out.stat().st_size / 1e6:.1f} MB, {len(intro)}+{len(loop)} frames)")
