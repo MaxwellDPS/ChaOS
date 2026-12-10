@@ -154,7 +154,7 @@ upload_and_start() {
   info "uploading scaffold"
   rsh 'mkdir -p /build/chaos /build/keys && chmod 700 /build/keys' || return 1
   write_remote_config
-  rsync -a -e "ssh $(ssh_opts)" remote vendor "root@$DROPLET_IP:/build/chaos/" || return 1
+  rsync -a --delete -e "ssh $(ssh_opts)" remote vendor "root@$DROPLET_IP:/build/chaos/" || return 1
   rsync -a -e "ssh $(ssh_opts)" "$STATE/config.remote.env" "root@$DROPLET_IP:/build/chaos/config.env" || return 1
   if [[ -f $KEYS_ENC ]]; then
     info "uploading signing keys"
@@ -446,7 +446,7 @@ cmd_show() {
   else
     echo "boot anim    : MISSING (./chaos bootanim)"
   fi
-  local wp=vendor/chaos/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png
+  local wp=vendor/chaos/rro/ChaOSFrameworkOverlay/res/drawable-nodpi/default_wallpaper.png
   if [[ -f $wp ]]; then
     echo "wallpaper    : custom ($(python3 -c "from PIL import Image;print('%dx%d'%Image.open('$wp').size)"))"
   else

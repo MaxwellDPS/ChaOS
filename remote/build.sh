@@ -110,7 +110,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
   # Spaces would split PRODUCT_PRODUCT_PROPERTIES, so the property value uses underscores.
   printf 'CHAOS_OS_NAME := %s\n' "${OS_NAME// /_}" > "$SRC/vendor/chaos/vars.mk"
   echo "OEM apps: $(ls "$SRC/vendor/chaos/apps" 2>/dev/null | grep -vE '\.(bp|mk)$' | tr '\n' ' ')"
-  [[ -d $SRC/vendor/chaos/overlay ]] && echo "resource overlay: $(cd "$SRC/vendor/chaos/overlay" && find . -type f | tr '\n' ' ')"
+  [[ -d $SRC/vendor/chaos/rro ]] && echo "resource overlays: $(cd "$SRC/vendor/chaos/rro" && find . -type f | tr '\n' ' ')"
   bash "$SCAFFOLD/remote/brand.sh" "$SRC" "$OS_NAME" "$UPDATE_URL"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
@@ -135,19 +135,17 @@ for tag in "${!TAG_DEVICES[@]}"; do
 
     phase "$dev: lunch + overlay"
     lunch "$dev-cur-user"
-    pmk=$(get_build_var PRODUCT_MAKEFILE)
+    # Android 17 (soong-only) no longer reports PRODUCT_MAKEFILE; adevtool writes it here.
+    pmk=vendor/google_devices/$dev/$dev.mk
+    if [[ ! -f $pmk ]]; then
+      pmk=$(grep -rlE "^PRODUCT_NAME[[:space:]]*:?=[[:space:]]*${dev}[[:space:]]*$" --include='*.mk' \
+              vendor/google_devices device 2>/dev/null | head -1 || true)
+    fi
+    [[ -n $pmk && -f $pmk ]] || { echo "could not find the product makefile for $dev" >&2; exit 1; }
     line='$(call inherit-product, vendor/chaos/chaos.mk)'
     grep -qF "$line" "$pmk" || printf '\n# ChaOS\n%s\n' "$line" >> "$pmk"
     echo "overlay added to $pmk"
     lunch "$dev-cur-user"
-    first_anim=$(get_build_var PRODUCT_COPY_FILES | tr ' ' '\n' \
-                   | grep -E ':(product|system/product)/media/bootanimation\.zip$' | head -1 || true)
-    echo "boot animation copy rule in effect: $first_anim"
-    if [[ -z $first_anim ]]; then
-      echo "WARNING: could not read PRODUCT_COPY_FILES; will verify the animation after the build"
-    elif [[ $first_anim != vendor/chaos/* ]]; then
-      echo "another bootanimation.zip rule wins over ours: $first_anim" >&2; exit 1
-    fi
 
     phase "$dev: build"
     # Incremental only works for one device per run: two devices' out/ dirs don't fit on 400 GB.
@@ -165,6 +163,18 @@ for tag in "${!TAG_DEVICES[@]}"; do
       echo "built image does not contain the ChaOS boot animation ($built_anim)" >&2; exit 1
     fi
     echo "boot animation verified in $built_anim"
+    if [[ -d vendor/chaos/rro/ChaOSFrameworkOverlay ]]; then
+      rro=$(find "out/target/product/$dev/product/overlay" -name 'ChaOSFrameworkOverlay*.apk' 2>/dev/null | head -1)
+      [[ -n $rro ]] || { echo "wallpaper overlay ChaOSFrameworkOverlay missing from the product image" >&2; exit 1; }
+      echo "wallpaper overlay verified: $rro"
+    fi
+    for app in vendor/chaos/apps/*/app.json; do
+      [[ -f $app ]] || continue
+      name=$(basename "$(dirname "$app")")
+      found=$(find "out/target/product/$dev/product/priv-app" "out/target/product/$dev/product/app" -name "ChaOS_${name}*.apk" 2>/dev/null | head -1)
+      [[ -n $found ]] || { echo "OEM app ChaOS_$name missing from the product image" >&2; exit 1; }
+      echo "OEM app verified: $found"
+    done
 
     phase "$dev: sign + release"
     make_keys "$dev"

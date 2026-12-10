@@ -4,7 +4,7 @@ prebuilt_etc {
     name: "privapp-permissions-ChaOS_FlockYou",
     src: "FlockYou/privapp-permissions.xml",
     sub_dir: "permissions",
-    filename: "privapp-permissions-com.flockyou.debug.xml",
+    filename: "privapp-permissions-com.flockyou.xml",
     product_specific: true,
 }
 
@@ -12,7 +12,7 @@ prebuilt_etc {
     name: "default-permissions-ChaOS_FlockYou",
     src: "FlockYou/default-permissions.xml",
     sub_dir: "default-permissions",
-    filename: "default-permissions-com.flockyou.debug.xml",
+    filename: "default-permissions-com.flockyou.xml",
     product_specific: true,
 }
 

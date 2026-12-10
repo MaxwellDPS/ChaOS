@@ -43,5 +43,17 @@ else
   echo "brand: WARNING $UPD not found" >&2
 fi
 
-# 3) Record what changed, for the build log.
+# 3) Boot animation: GrapheneOS ships branding/bootanimation/<canvas>.zip through the
+#    bootanimation_zip module (picked by the device's canvas_size). Replace every size.
+ANIM=vendor/chaos/media/bootanimation.zip
+if [[ -d branding/bootanimation && -f $ANIM ]]; then
+  for z in branding/bootanimation/*.zip; do cp -f "$ANIM" "$z"; done
+  echo "brand: boot animation replaced in $(ls branding/bootanimation/*.zip | wc -l) GrapheneOS canvas sizes"
+elif [[ ! -f $ANIM ]]; then
+  echo "brand: WARNING $ANIM missing" >&2
+else
+  echo "brand: no branding/bootanimation module; chaos.mk installs the animation"
+fi
+
+# 4) Record what changed, for the build log.
 repo status 2>/dev/null | grep -E '^project ' || true
