@@ -159,20 +159,25 @@ for tag in "${!TAG_DEVICES[@]}"; do
     m target-files-package
     m otatools-package
 
-    built_anim=out/target/product/$dev/product/media/bootanimation.zip
+    # Staged product partition: make-built trees use out/target/product/<dev>/product; Android 17
+    # (soong-only) stages it under fsgen's generated product image instead.
+    prod=out/target/product/$dev/product
+    [[ -d $prod ]] || prod=out/soong/.intermediates/build/soong/fsgen/${dev}_generated_product_image/android_common/product
+    [[ -d $prod ]] || { echo "can't find the staged product partition for $dev" >&2; exit 1; }
+    built_anim=$prod/media/bootanimation.zip
     if ! cmp -s "$built_anim" vendor/chaos/media/bootanimation.zip; then
       echo "built image does not contain the ChaOS boot animation ($built_anim)" >&2; exit 1
     fi
     echo "boot animation verified in $built_anim"
     if [[ -d vendor/chaos/rro/ChaOSFrameworkOverlay ]]; then
-      rro=$(find "out/target/product/$dev/product/overlay" -name 'ChaOSFrameworkOverlay*.apk' 2>/dev/null | head -1)
+      rro=$(find "$prod/overlay" -name 'ChaOSFrameworkOverlay*.apk' 2>/dev/null | head -1)
       [[ -n $rro ]] || { echo "wallpaper overlay ChaOSFrameworkOverlay missing from the product image" >&2; exit 1; }
       echo "wallpaper overlay verified: $rro"
     fi
     for app in vendor/chaos/apps/*/app.json; do
       [[ -f $app ]] || continue
       name=$(basename "$(dirname "$app")")
-      found=$(find "out/target/product/$dev/product/priv-app" "out/target/product/$dev/product/app" -name "ChaOS_${name}*.apk" 2>/dev/null | head -1)
+      found=$(find "$prod/priv-app" "$prod/app" -name "ChaOS_${name}*.apk" 2>/dev/null | head -1)
       [[ -n $found ]] || { echo "OEM app ChaOS_$name missing from the product image" >&2; exit 1; }
       echo "OEM app verified: $found"
     done

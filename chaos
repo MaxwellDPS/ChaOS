@@ -179,7 +179,9 @@ cmd_resume() {
   local keep=${KEEP_AFTER_BUILD:-}
   [[ ${1:-} == --keep ]] && keep=1
   load_config; need_doctl; load_run
-  [[ -n $keep ]] && KEEP_AFTER_BUILD=$keep
+  # Also record it as an env override: watch_build re-runs load_config, which would
+  # otherwise reset it from config.env and tear the droplet down after a good build.
+  [[ -n $keep ]] && { KEEP_AFTER_BUILD=$keep; _ENV_KEEP_AFTER_BUILD=$keep; }
   [[ -f $KEYS_ENC ]] && get_passphrase
   # The droplet holds a synced tree: a failure while (re)starting must NOT delete it.
   if ! upload_and_start; then
