@@ -109,11 +109,13 @@ def scramble_intro(text, size, fps, intro_s, rng, mask):
     n, frames = len(text), []
     total = int(intro_s * fps)
     sec = lambda f: f / fps
-    # timings scale with --intro (tuned for 3 s)
-    k = intro_s / 3.0
+    # the decode takes the first 2.3 s; the glitch hit fills the rest of --intro
+    # except a short clean tail
+    k = 1.0
     appear = [k * (0.25 + 0.07 * i) for i in range(n)]
     lock = [k * (0.95 + 0.26 * i) for i in range(n)]
-    hit_at, hit_len = k * 2.3, k * 0.45
+    hit_at = 2.3
+    hit_len = max(0.4, intro_s - hit_at - 0.2)
     cur = {i: rng.choice(GLYPHS) for i in range(n)}
     col = {i: rng.choice(PALETTE) for i in range(n)}
     for f in range(total):
@@ -148,11 +150,14 @@ def scramble_intro(text, size, fps, intro_s, rng, mask):
         if t >= lock[-1] + 3 / fps:  # settled: draw the exact logo the loop uses
             img = Image.new("RGB", size, (0, 0, 0))
             img.paste(LOGO, (0, 0), mask)
-        if hit_at <= t < hit_at + hit_len:  # one hard glitch hit, decaying
-            p = 1 - (t - hit_at) / hit_len
-            img = glitch(img, int(4 + 40 * p * p), rng, slices=int(4 + 18 * p))
-            if p > 0.8:  # brief inverted flash on the first frames of the hit
-                img = ImageChops.invert(img) if rng.random() < 0.5 else img
+        if hit_at <= t < hit_at + hit_len:  # the glitch hit: stuttering, slowly decaying
+            u = (t - hit_at) / hit_len
+            p = (1 - u) ** 1.3
+            surge = rng.random() < 0.25 * (1 - u) + 0.05  # random re-surges keep it alive
+            amp = p * (1.0 if surge else rng.uniform(0.35, 0.7))
+            img = glitch(img, int(3 + 44 * amp), rng, slices=int(2 + 22 * amp))
+            if u < 0.12 and rng.random() < 0.5:  # inverted flashes as the hit lands
+                img = ImageChops.invert(img)
         elif t >= hit_at + hit_len:
             img = glitch(img, 3, rng)  # matches the loop's opening frame
         elif flash:
@@ -278,7 +283,7 @@ def main():
     ap.add_argument("--text", default="ChaOS")
     ap.add_argument("--size", default="1344x2992", help="WIDTHxHEIGHT of the canvas")
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--intro", type=float, default=3.0, help="seconds of part0")
+    ap.add_argument("--intro", type=float, default=4.0, help="seconds of part0")
     ap.add_argument("--loop", type=float, default=1.5, help="seconds of looping part1 (generated mode)")
     ap.add_argument("--style", choices=["scramble", "particles"], default="scramble",
                     help="generated intro: cipher-decode scramble (default) or swirling particles")
