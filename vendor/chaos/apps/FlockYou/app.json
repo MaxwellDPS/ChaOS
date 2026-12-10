@@ -1,7 +1,7 @@
 {
   "apk": "FlockYou.apk",
   "package": "com.flockyou",
-  "version": "0.0.7-oem",
+  "version": "0.0.8-oem",
   "cert": "platform",
   "privileged": true,
   "grant_runtime": true,
