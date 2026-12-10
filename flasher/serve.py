@@ -46,14 +46,29 @@ def inspect(zip_path, device):
             problems.append("no image-*.zip inside the factory zip")
             return fingerprint, steps, problems
         with outer.open(inner) as f, zipfile.ZipFile(f) as images:
-            for n in images.namelist():
+            inner_names = images.namelist()
+            # Newer factory images ship fastboot-info.txt, which is what flash-all.sh /
+            # `fastboot update` follows. Images it doesn't flash (Pixel 9's abl, bl1, modem,
+            # ...: duplicates of what the bootloader/radio images carry) are skipped by the CLI
+            # too, so only an image the CLI *would* flash and we wouldn't is a problem.
+            cli_flashes = None
+            if "fastboot-info.txt" in inner_names:
+                cli_flashes = set()
+                for line in images.read("fastboot-info.txt").decode().splitlines():
+                    words = line.split()
+                    if words[:1] == ["flash"]:
+                        cli_flashes.add(next(w for w in words[1:] if not w.startswith("--")))
+            for n in inner_names:
                 if not n.endswith(".img"):
                     continue
                 part = re.sub(r"(-.+)?\.img$", "", Path(n).name)
                 if part in FLASHED:
                     steps += 1
-                else:
+                elif cli_flashes is None or part in cli_flashes:
                     problems.append(f"{n}: partition '{part}' would NOT be flashed by the web installer")
+            for part in sorted((cli_flashes or set()) - FLASHED):
+                if not any(re.sub(r"(-.+)?\.img$", "", Path(n).name) == part for n in inner_names):
+                    problems.append(f"fastboot-info.txt flashes '{part}' but the image is missing")
     steps += 2 if pkmd else 1  # avb key + userdata wipe
     return fingerprint, steps, problems
 
@@ -96,6 +111,9 @@ def main():
     ap.add_argument("--port", type=int, default=8484)
     ap.add_argument("--check-only", action="store_true")
     ap.add_argument("--releases", type=Path, help="releases dir (default: ../releases)")
+    ap.add_argument("--flat", action="store_true",
+                    help="releases.json URLs are bare file names (for the host, which serves "
+                         "factory zips from the site root next to the OTA files)")
     a = ap.parse_args()
     global RELEASES
     if a.releases:
@@ -104,7 +122,7 @@ def main():
     devices, bad = {}, False
     for dev, r in sorted(find_releases().items()):
         fp, steps, problems = inspect(r["path"], dev)
-        url = "releases/" + r["path"].relative_to(RELEASES).as_posix()
+        url = r["path"].name if a.flat else "releases/" + r["path"].relative_to(RELEASES).as_posix()
         devices[dev] = {"build": r["build"], "url": url, "size": r["path"].stat().st_size,
                         "fingerprint": fp, "steps": steps}
         print(f"{dev}: build {r['build']}, {r['path'].stat().st_size / 1e9:.2f} GB, {steps} flash steps")

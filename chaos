@@ -39,7 +39,7 @@ load_config() {
 # config.env for the droplet: no deadman token, env overrides applied.
 write_remote_config() {
   local v
-  grep -v '^DO_SELF_DESTRUCT_TOKEN=' config.env > "$STATE/config.remote.env"
+  grep -vE '^(DO_SELF_DESTRUCT_TOKEN|CF_TUNNEL_TOKEN)=' config.env > "$STATE/config.remote.env"
   for v in $REMOTE_VARS; do printf '%s=%q\n' "$v" "${!v:-}" >> "$STATE/config.remote.env"; done
 }
 need_doctl() {
@@ -585,6 +585,124 @@ cmd_nuke() {
   info "done"
 }
 
+# ---- host: long-lived droplet serving the web flasher + OTA files via a Cloudflare tunnel
+HSTATE=$HERE/.state-host
+HTAG=chaos-host
+hsh() { # shellcheck disable=SC2046
+  ssh -i "$HSTATE/id_ed25519" -o UserKnownHostsFile="$HSTATE/known_hosts" \
+      -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o LogLevel=ERROR "root@$HOST_IP" "$@"; }
+hrsync() { rsync -e "ssh -i $HSTATE/id_ed25519 -o UserKnownHostsFile=$HSTATE/known_hosts -o LogLevel=ERROR" "$@"; }
+host_load() {
+  load_config
+  : "${HOST_SIZE:=s-1vcpu-1gb}" "${HOST_DOMAIN:=}"
+  HOST_REGION=${HOST_REGION:-$DO_REGION}
+  [[ -f $HSTATE/host.env ]] && source "$HSTATE/host.env"
+  return 0
+}
+host_save() { printf '%s=%q\n' "$1" "$2" >> "$HSTATE/host.env"; }
+my_ip() { curl -fsS4 https://api.ipify.org; }
+
+host_up() {
+  host_load; need_doctl
+  [[ -n ${CF_TUNNEL_TOKEN:-} ]] || die "set CF_TUNNEL_TOKEN in config.env (Cloudflare Zero Trust > Tunnels)"
+  if [[ -n ${HOST_ID:-} ]] && doctl compute droplet get "$HOST_ID" >/dev/null 2>&1; then
+    info "host droplet $HOST_ID already exists at $HOST_IP; re-running setup"
+  else
+    mkdir -p "$HSTATE"; chmod 700 "$HSTATE"; : > "$HSTATE/host.env"
+    [[ -f $HSTATE/id_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -C chaos-host -f "$HSTATE/id_ed25519"
+    local name ip js; name=$HTAG-$(date +%Y%m%d-%H%M%S)
+    HOST_KEY_ID=$(doctl compute ssh-key import "$name" --public-key-file "$HSTATE/id_ed25519.pub" -o json | jq -r '.[0].id')
+    host_save HOST_KEY_ID "$HOST_KEY_ID"
+    info "creating $HOST_SIZE droplet $name in $HOST_REGION (\$$(doctl compute size list -o json | jq -r --arg s "$HOST_SIZE" '.[]|select(.slug==$s)|.price_monthly')/mo)"
+    js=$(doctl compute droplet create "$name" --region "$HOST_REGION" --size "$HOST_SIZE" \
+           --image ubuntu-24-04-x64 --ssh-keys "$HOST_KEY_ID" --tag-name "$HTAG" --wait -o json)
+    HOST_ID=$(jq -r '.[0].id' <<<"$js")
+    HOST_IP=$(jq -r '.[0].networks.v4[] | select(.type=="public") | .ip_address' <<<"$js" | head -1)
+    host_save HOST_ID "$HOST_ID"; host_save HOST_IP "$HOST_IP"
+    ip=$(my_ip) || die "can't find this machine's public IP for the firewall"
+    info "cloud firewall: inbound SSH from $ip only, nothing else"
+    HOST_FW_ID=$(doctl compute firewall create --name "$name-fw" --droplet-ids "$HOST_ID" \
+      --inbound-rules "protocol:tcp,ports:22,address:$ip/32" \
+      --outbound-rules "protocol:tcp,ports:all,address:0.0.0.0/0,address:::/0 protocol:udp,ports:all,address:0.0.0.0/0,address:::/0 protocol:icmp,address:0.0.0.0/0,address:::/0" \
+      -o json | jq -r '.[0].id')
+    host_save HOST_FW_ID "$HOST_FW_ID"
+    info "waiting for ssh"
+    local i; for i in $(seq 60); do hsh true 2>/dev/null && break; sleep 5; done
+    hsh true || die "ssh never came up"
+  fi
+  hrsync -q host/setup.sh "root@$HOST_IP:/root/setup.sh"
+  info "installing nginx (loopback only), cloudflared, ufw"
+  printf '%s' "$CF_TUNNEL_TOKEN" | hsh 'bash /root/setup.sh' 2>&1 | tail -8
+  host_sync
+}
+
+host_allow_me() {
+  host_load; need_doctl
+  [[ -n ${HOST_FW_ID:-} ]] || die "no host firewall recorded"
+  local ip; ip=$(my_ip)
+  doctl compute firewall add-rules "$HOST_FW_ID" --inbound-rules "protocol:tcp,ports:22,address:$ip/32"
+  info "SSH allowed from $ip"
+}
+
+# Publish the newest release of each device: factory zip (web flasher + CLI install), full OTA
+# and Updater metadata at the site root, which is the layout GrapheneOS's Updater expects at
+# UPDATE_URL. Older builds are removed from the host.
+host_sync() {
+  host_load
+  [[ -n ${HOST_IP:-} ]] || die "no host yet: ./chaos host up"
+  python3 flasher/serve.py --check-only --flat || die "flasher check failed; not publishing"
+  local stage files=() dev rel b
+  stage=$(mktemp -d); trap 'rm -rf "${stage:-}"; trap - RETURN' RETURN
+  cp -R flasher/index.html flasher/app.mjs flasher/vendor flasher/releases.json "$stage/"
+  for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
+    b=$(jq -r --arg d "$dev" '.devices[$d].build' flasher/releases.json)
+    rel=$(ls -d releases/*/release-"$dev"-"$b" | head -1)
+    for f in "$rel/$dev-factory-$b.zip" "$rel/$dev-factory-$b.zip.sig" "$rel/$dev-ota_update-$b.zip" \
+             "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
+      [[ -f $f ]] && files+=("$f")
+    done
+    ls "$rel"/"$dev"-incremental-*-"$b".zip >/dev/null 2>&1 && files+=("$rel"/"$dev"-incremental-*-"$b".zip)
+  done
+  info "uploading ${#files[@]} release files (unchanged files are skipped)"
+  hrsync -a --partial --progress "${files[@]}" "root@$HOST_IP:/srv/chaos/www/"
+  hrsync -a "$stage/" "root@$HOST_IP:/srv/chaos/www/"
+  # Drop zips from older builds.
+  local keep; keep=$(for f in "${files[@]}"; do basename "$f"; done | tr '\n' ' ')
+  hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing old \$z\"; rm -f -- \"\$z\";; esac; done; chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
+  [[ -n $HOST_DOMAIN ]] && info "published: https://$HOST_DOMAIN/"
+}
+
+host_status() {
+  host_load; need_doctl
+  doctl compute droplet list --tag-name "$HTAG" --format ID,Name,PublicIPv4,SizeSlug,Status
+  [[ -n ${HOST_IP:-} ]] || return 0
+  hsh 'systemctl is-active nginx chaos-tunnel; journalctl -u chaos-tunnel --no-pager -n 200 | grep -oE "Registered tunnel connection[^ ]* connIndex=[0-9]+[^\n]*location=[a-z0-9]+" | tail -4; ls -la /srv/chaos/www | grep -v " \.\.\?$"; df -h /srv | tail -1' || true
+  if [[ -n $HOST_DOMAIN ]]; then
+    printf 'https://%s/releases.json -> ' "$HOST_DOMAIN"; curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST_DOMAIN/releases.json" || true
+    printf 'direct http://%s/ -> ' "$HOST_IP"; curl -s -m 5 -o /dev/null -w '%{http_code}\n' "http://$HOST_IP/" || echo "blocked"
+  fi
+}
+
+host_down() {
+  host_load; need_doctl
+  [[ -n ${HOST_ID:-} ]] || { info "no host recorded"; return 0; }
+  read -rp "Delete host droplet $HOST_ID ($HOST_IP), its firewall and ssh key? [y/N] " ok
+  [[ $ok == [yY]* ]] || exit 0
+  doctl compute droplet delete -f "$HOST_ID" || true
+  [[ -n ${HOST_FW_ID:-} ]] && { doctl compute firewall delete -f "$HOST_FW_ID" || true; }
+  [[ -n ${HOST_KEY_ID:-} ]] && { doctl compute ssh-key delete -f "$HOST_KEY_ID" || true; }
+  rm -f "$HSTATE/host.env"; info "host deleted"
+}
+
+cmd_host() {
+  case ${1:-} in
+    up) host_up ;; sync) host_sync ;; status) host_status ;; down) host_down ;;
+    allow-me) host_allow_me ;;
+    ssh) host_load; hsh -t ;;
+    *) die "usage: ./chaos host up|sync|status|ssh|allow-me|down" ;;
+  esac
+}
+
 usage() {
   cat <<EOF
 usage: ./chaos <command>
@@ -603,6 +721,13 @@ customize (takes effect on the next build/resume):
 install:
   flasher [--port N]
                   web installer on http://localhost:8484 (Chrome): plug in the phone, click through
+host:
+  host up         create the always-on host droplet (HOST_SIZE, tag chaos-host): nginx on loopback,
+                  reachable only through the Cloudflare tunnel (CF_TUNNEL_TOKEN); then sync
+  host sync       publish the newest release per device (web flasher, factory zips, OTAs)
+  host status     droplet, tunnel and web checks (incl. that direct access is blocked)
+  host allow-me   allow SSH to the host from this machine's current IP
+  host ssh | host down
 build:
   sizes           list droplet sizes that can build (>=32 GiB RAM, >=300 GB disk)
   build [--detach] [-y] [--keep]
@@ -642,6 +767,7 @@ case $cmd in
   ssh)      load_run; # shellcheck disable=SC2046
             exec ssh $(ssh_opts) -t "root@$DROPLET_IP" 'tmux attach -t build 2>/dev/null || bash -l' ;;
   fetch)    need_doctl; load_config; fetch ;;
+  host)     cmd_host "$@" ;;
   teardown) need_doctl; teardown ;;
   nuke)     cmd_nuke ;;
   help|-h|--help) usage ;;
