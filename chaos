@@ -127,6 +127,51 @@ teardown() {
 }
 
 # ---------------------------------------------------------------- fetch
+# Merge the droplet's keys into secrets/keys.tar.gz.enc. Keys of devices already in the archive
+# are never replaced (a mismatch aborts: phones only accept updates signed with their original
+# keys); only new devices are added. A lock serialises parallel fetches (CHAOS_STATE runs).
+save_new_keys() {
+  local lock=$KEYS_ENC.lock tmp dev
+  mkdir -p secrets
+  # The lock holds its owner's pid: die() exits without running RETURN traps, so a lock left
+  # by a dead process is taken over instead of waited on forever.
+  until mkdir "$lock" 2>/dev/null; do
+    kill -0 "$(cat "$lock/pid" 2>/dev/null || echo 0)" 2>/dev/null || { rm -rf "$lock"; continue; }
+    sleep 2
+  done
+  echo $$ > "$lock/pid"
+  tmp=$(mktemp -d); chmod 700 "$tmp"
+  trap 'rm -rf "${tmp:-}" "${lock:-}"; trap - RETURN' RETURN
+  mkdir -m 700 "$tmp/have" "$tmp/new"
+  if [[ -f $KEYS_ENC ]]; then
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE -in "$KEYS_ENC" \
+      | tar xzf - -C "$tmp/have" || die "could not decrypt $KEYS_ENC; droplet kept"
+  fi
+  rsh 'tar czf - -C /build/keys --exclude=.new .' | tar xzf - -C "$tmp/new" || die "could not read droplet keys; droplet kept"
+  local added=()
+  for dev in $(cd "$tmp/new" && ls -d */ 2>/dev/null | tr -d /); do
+    if [[ -d $tmp/have/$dev ]]; then
+      cmp -s "$tmp/have/$dev/avb.pem" "$tmp/new/$dev/avb.pem" \
+        || die "droplet has DIFFERENT keys for $dev than secrets/keys.tar.gz.enc; not saving. Droplet kept."
+    else
+      cp -Rp "$tmp/new/$dev" "$tmp/have/$dev"; added+=("$dev")
+    fi
+  done
+  (( ${#added[@]} )) || { info "no new device keys to save"; return 0; }
+  info "saving new signing keys for ${added[*]} to secrets/keys.tar.gz.enc"
+  [[ -f $KEYS_ENC ]] && cp "$KEYS_ENC" "$KEYS_ENC.bak-$(date +%Y%m%d-%H%M%S)"
+  tar czf - -C "$tmp/have" . \
+    | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:CHAOS_KEYS_PASSPHRASE -out "$KEYS_ENC.tmp"
+  local listed; listed=$(openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE \
+      -in "$KEYS_ENC.tmp" | tar tzf -) || die "key archive check failed; droplet kept"
+  for dev in $(cd "$tmp/have" && ls -d */ | tr -d /); do
+    grep -qE "(^|/)$dev/avb\.pem$" <<<"$listed" || die "key archive check failed ($dev missing); droplet kept"
+  done
+  mv "$KEYS_ENC.tmp" "$KEYS_ENC"
+  echo "!! Back up secrets/keys.tar.gz.enc and its passphrase. Lose them and every"
+  echo "!! ChaOS phone needs a wipe + reflash to take another update."
+}
+
 fetch() {
   load_run
   mkdir -p releases logs
@@ -139,17 +184,7 @@ fetch() {
   rsh 'cat /build/build.log' > "logs/build-$(date +%Y%m%d-%H%M%S).log" || true
   if rsh 'test -f /build/keys/.new'; then
     get_passphrase
-    info "saving new signing keys to secrets/keys.tar.gz.enc"
-    mkdir -p secrets
-    [[ -f $KEYS_ENC ]] && cp "$KEYS_ENC" "$KEYS_ENC.bak-$(date +%Y%m%d-%H%M%S)"
-    rsh 'tar czf - -C /build/keys --exclude=.new .' \
-      | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:CHAOS_KEYS_PASSPHRASE \
-          -out "$KEYS_ENC.tmp"
-    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE \
-        -in "$KEYS_ENC.tmp" | tar tzf - | grep -q 'avb.pem' || die "key archive check failed; droplet kept"
-    mv "$KEYS_ENC.tmp" "$KEYS_ENC"
-    echo "!! Back up secrets/keys.tar.gz.enc and its passphrase. Lose them and every"
-    echo "!! ChaOS phone needs a wipe + reflash to take another update."
+    save_new_keys
   fi
 }
 
