@@ -74,6 +74,12 @@ server {
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options nosniff always;
     }
+    # Ubuntu's mime.types has no .mjs; with nosniff, browsers refuse a module served as octet-stream.
+    location ~ \.mjs$ {
+        default_type text/javascript;
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;
+    }
     location = /releases.json {
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options nosniff always;
