@@ -17,6 +17,8 @@ MARK='# ChaOS: DM-daemon switch'
 if [[ ! -f $RC ]] || ! grep -qE '^service DM-daemon ' "$RC"; then
   echo "dmd: $DEV has no DM-daemon service; nothing to do"; exit 0
 fi
+# adevtool copies vendor files read-only.
+chmod u+w "$RC"
 # Reset to stock first (adevtool output is cached between runs).
 python3 - "$RC" "$MARK" <<'EOF'
 import sys
