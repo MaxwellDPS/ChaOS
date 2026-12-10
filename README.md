@@ -138,6 +138,16 @@ snaplen=...`, then a radiotap pcap stream; `HOP`/`LOCK`/`STOP` while streaming. 
 single public action frames on request (`ACTION freq= dst= body=`, ACK reported back), which the
 app keeps behind its authorization gate.
 
+`ACTION` rules (enforced by the daemon): body is a public action frame (first byte 0x04, at most
+1024 bytes) to a unicast address; one frame per second; only when no capture runs and Wi-Fi is
+on; never retried. The frame's source address is the Wi-Fi station interface's current address,
+the same randomized address Android uses on that interface (per network when connected). The
+daemon refuses (`ERR unavailable station address is not randomized`) rather than send the
+factory address. The daemon cannot set a fresh random address per frame without taking Wi-Fi
+down. No transmission on the DFS channels 5260-5720 MHz or on 2467-2484 MHz (`ERR badarg`),
+whether or not an access point has been heard there. `OK acked=1` means the target ACKed the
+frame; `acked=0` means it did not, or the firmware did not send it.
+
 While a capture runs the phone has no Wi-Fi connection. The daemon saves the Wi-Fi state in
 `persist.chaos.wifimon.restore` first and puts it back when the client stops, disconnects or
 dies, when the daemon restarts, or on the next boot. Data frames are cut to the 802.11 header.

@@ -774,6 +774,11 @@ static void do_action(const char *line) {
         frame[24 + i] = (uint8_t)(hi << 4 | lo);
     }
     if (frame[24] != 0x04) { reply("ERR badarg only public action frames (category 4)"); return; }
+    /* No transmission where the regulatory rules need a master heard first (no-initiate-radiation):
+     * the U-NII-2 DFS channels 5260-5720 MHz and 2.4 GHz channels 12-14. */
+    if ((freq >= 5250 && freq <= 5730) || (freq >= 2467 && freq <= 2484)) {
+        reply("ERR badarg no transmission on DFS or no-IR channels (5260-5720, 2467-2484 MHz)"); return;
+    }
     if (now_ms() - cl.last_action < 1000) { reply("ERR ratelimit one frame per second"); return; }
     int up = 0;
     if (if_flags(STA_IF, -1, &up) < 0 || !up) { reply("ERR unavailable Wi-Fi is off"); return; }
@@ -782,6 +787,12 @@ static void do_action(const char *line) {
     setsockopt(nl_fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &g, sizeof(g));
     uint8_t own[6];
     if_hwaddr(STA_IF, own, NULL);
+    /* The source address is the station interface's current address. Never send the factory
+     * (universally administered) address: it is a permanent identifier of the phone. */
+    if (!(own[0] & 0x02)) {
+        setsockopt(nl_fd, SOL_NETLINK, NETLINK_DROP_MEMBERSHIP, &g, sizeof(g));
+        reply("ERR unavailable station address is not randomized"); return;
+    }
     memset(frame, 0, 24);
     frame[0] = 0xd0;
     memcpy(frame + 4, dst, 6);
