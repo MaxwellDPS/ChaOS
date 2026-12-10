@@ -200,6 +200,14 @@ cmd_app_push() {
 
   local bt; bt=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -1)
   [[ -x $bt/apksigner && -x $bt/zipalign ]] || die "need Android build-tools (apksigner, zipalign); set ANDROID_HOME"
+  # apksigner is a Java tool; macOS's /usr/bin/java stub fails without a JDK installed.
+  if ! java -version >/dev/null 2>&1; then
+    local jdk
+    for jdk in "${JAVA_HOME:-}" /opt/homebrew/opt/openjdk@21 /opt/homebrew/opt/openjdk /usr/local/opt/openjdk; do
+      [[ -n $jdk && -x $jdk/bin/java ]] && { export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH; break; }
+    done
+    java -version >/dev/null 2>&1 || die "apksigner needs Java: brew install openjdk@21"
+  fi
 
   local tmp; tmp=$(mktemp -d "${TMPDIR:-/tmp}/chaos-push.XXXXXX"); chmod 700 "$tmp"
   # shellcheck disable=SC2064
@@ -216,8 +224,12 @@ cmd_app_push() {
     [[ -f $kd/platform.pk8 && -f $kd/platform.x509.pem ]] || die "no platform key for $dev in $KEYS_ENC"
     info "signing $name with $dev's platform key"
     "$bt/zipalign" -f -p 4 "$tmp/in.apk" "$tmp/aligned.apk" || die "zipalign failed"
+    # v4 signing writes signed.apk.idsig, which carries the APK's fs-verity root hash signed with
+    # the same key. GrapheneOS refuses out-of-band updates to system apps without fs-verity
+    # ("fs-verity not set up for system package update"); installing the .idsig with the APK
+    # lets the package manager set it up.
     "$bt/apksigner" sign --key "$kd/platform.pk8" --cert "$kd/platform.x509.pem" \
-        --out "$tmp/signed.apk" "$tmp/aligned.apk" || die "apksigner failed"
+        --v4-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk" || die "apksigner failed"
     rm -rf "$tmp/keys"
     "$bt/apksigner" verify "$tmp/signed.apk" || die "signature check failed"
   else
@@ -226,8 +238,23 @@ cmd_app_push() {
   fi
 
   info "installing on $dev as an update to the system app"
-  "${A[@]}" install -r "$tmp/signed.apk" \
-    || die "install failed (INSTALL_FAILED_UPDATE_INCOMPATIBLE = the phone's image was signed with other keys)"
+  if [[ -f $tmp/signed.apk.idsig ]]; then
+    # One install session with the APK and its v4 signature. (adb install would try an
+    # incremental install, which system packages refuse, then stream the APK without the .idsig.)
+    local sid r=/data/local/tmp/chaos-push-$$
+    sid=$("${A[@]}" shell pm install-create -r | grep -oE '[0-9]+' | head -1)
+    [[ -n $sid ]] || die "could not create an install session"
+    "${A[@]}" push -q "$tmp/signed.apk" "$r.apk" && "${A[@]}" push -q "$tmp/signed.apk.idsig" "$r.apk.idsig" \
+      && "${A[@]}" shell pm install-write -S "$(wc -c < "$tmp/signed.apk" | tr -d ' ')" "$sid" base.apk "$r.apk" \
+      && "${A[@]}" shell pm install-write -S "$(wc -c < "$tmp/signed.apk.idsig" | tr -d ' ')" "$sid" base.apk.idsig "$r.apk.idsig" \
+      && "${A[@]}" shell pm install-commit "$sid" | tee "$tmp/commit.log"
+    "${A[@]}" shell rm -f "$r.apk" "$r.apk.idsig"
+    grep -q '^Success' "$tmp/commit.log" 2>/dev/null \
+      || die "install failed (INSTALL_FAILED_UPDATE_INCOMPATIBLE = the phone's image was signed with other keys)"
+  else
+    "${A[@]}" install -r "$tmp/signed.apk" \
+      || die "install failed (INSTALL_FAILED_UPDATE_INCOMPATIBLE = other keys; 'fs-verity not set up' = a presigned APK needs its .idsig)"
+  fi
   "${A[@]}" shell dumpsys package "$pkg" | grep -m1 -E 'codePath=' | sed 's/^ */installed: /'
   local missing
   missing=$("${A[@]}" shell dumpsys package "$pkg" | grep -E 'permission\.[A-Z_]+: granted=false' | sed 's/^ *//; s/: granted=false.*//' | sort -u)
