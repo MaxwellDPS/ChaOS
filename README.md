@@ -1,0 +1,117 @@
+# ChaOS
+
+A GrapheneOS fork for the **Pixel 9 Pro (`caiman`)** and **Pixel 8 (`shiba`)**, built on a
+temporary DigitalOcean droplet that is deleted when the build finishes.
+
+Release 1 changes from stock GrapheneOS:
+- "GrapheneOS" renamed to "ChaOS" in user-visible strings (Settings, SystemUI, setup, Updater…)
+- Custom boot animation (`vendor/chaos/media/bootanimation.zip`)
+- Updater points at `UPDATE_URL`, not GrapheneOS's server
+- Signed with your own keys
+
+## Quick start
+
+```sh
+./chaos init                 # config.env, installs + auths doctl, makes boot animation
+$EDITOR config.env           # set UPDATE_URL, DO_SELF_DESTRUCT_TOKEN, size/region
+./chaos sizes                # compare droplet prices
+./chaos build                # create → build → sign → download → delete
+```
+
+Output goes to `releases/<BUILD_NUMBER>/release-<device>-<BUILD_NUMBER>/` (factory images + full OTA).
+
+## Customize
+
+Each change takes effect on the next `./chaos build` or `./chaos resume`. `./chaos show` lists the current settings.
+
+```sh
+./chaos name "ChaOS"                         # OS name; also regenerates the text boot animation
+./chaos bootanim                             # generated animation of the OS name
+./chaos bootanim --video intro.mp4           # your clip (first --intro seconds play once, rest loops)
+./chaos bootanim --zip bootanimation.zip     # ready-made zip (must be stored/uncompressed)
+./chaos wallpaper my.png                     # default wallpaper (>= 2856 px long edge); --reset for stock
+python3 branding/make_wallpaper.py out.png   # generate a ChaOS-style wallpaper
+
+./chaos app add MyApp.apk                    # privileged + platform-signed (full system permissions)
+./chaos app add MyApp.apk --cert presigned   # privileged, keeps dev signature (store updates still work)
+./chaos app add MyApp.apk --no-privileged    # plain preinstalled app
+./chaos app add MyApp.apk --grant-runtime    # also pre-grant camera/location/BT/... runtime perms
+./chaos app list
+./chaos app rm MyApp
+```
+
+OEM apps go to `/product/priv-app` (or `/product/app`). Every permission the APK requests is
+allowlisted in `privapp-permissions-<pkg>.xml`, so a missing allowlist entry can't cause a boot loop.
+`vendor/chaos/apps/Android.bp` and `apps.mk` are regenerated from each app's `app.json`, so don't edit them.
+Debuggable APKs are refused unless you pass `--allow-debuggable`: a debuggable app holding platform
+permissions lets anyone with adb run code with those permissions. Use release builds for real releases.
+APKs are gitignored (they're too large for GitHub) and `app.json` is tracked.
+
+## Iterating
+
+```sh
+./chaos build --keep                          # keep the droplet after success
+./chaos resume                                # rebuild after a change; skips sync/vendor steps already done
+DEVICES=caiman INCREMENTAL=1 ./chaos resume   # one device, recompile only what changed
+./chaos teardown                              # stop billing
+```
+
+## How it works
+
+| Where | What |
+|---|---|
+| `chaos` (local) | Creates an ephemeral ssh key and a droplet tagged `chaos-build`, uploads `remote/` + `vendor/` + config, starts the build in tmux, polls every minute, downloads results, deletes everything |
+| `remote/setup-host.sh` | Ubuntu 24.04 packages, Node 24 + corepack (adevtool), `repo` |
+| `remote/build.sh` | Picks the latest stable tag for each device, does a shallow `repo sync`, verifies the signed tag, applies branding, runs `adevtool generate-all`, `lunch <dev>-cur-user`, `m target-files-package otatools-package`, `finalize.sh`, `generate-release.sh` |
+| `remote/brand.sh` | Renames GrapheneOS to ChaOS in the text of `res/values*/*.xml` only (package names and URLs stay), and sets the Updater URL |
+| `vendor/chaos/chaos.mk` | Product overlay appended to each device's `PRODUCT_MAKEFILE`: boot animation + `ro.chaos.*` props |
+| `branding/make_bootanimation.py` | Generates the animation, or converts your clip: `./chaos bootanim --video clip.mp4` |
+
+The build fails on purpose, before signing, if the built image doesn't contain the ChaOS boot animation.
+
+## Cost
+
+Default `c-32` (32 vCPU, 64 GiB, 400 GB SSD). Expect about 5–7 h for both devices: sync about 1 h,
+vendor extraction about 30 min, then about 1.5–2 h build + sign per device. Run `./chaos sizes` for
+live prices. Per-second billing ends once the droplet is **deleted**. A powered-off droplet still
+costs money.
+
+Guards:
+1. **Attached mode** (default): the droplet is deleted when `./chaos build` exits for any reason:
+   success, failure, Ctrl-C, or hitting `MAX_HOURS`. The one exception: if the download fails,
+   the droplet is kept so you don't lose your keys.
+2. **Deadman switch**: set `DO_SELF_DESTRUCT_TOKEN` to a DO token with custom scopes **droplet:read +
+   droplet:delete only**. The droplet then deletes itself after `MAX_HOURS`, even if your laptop
+   sleeps. This token is copied to the droplet. Never use a full-access token here.
+3. `./chaos status` shows uptime and cost so far. `./chaos nuke` deletes every `chaos-build` droplet
+   and key.
+4. Nothing persists between builds (no snapshots or volumes), so there are no idle storage charges.
+
+New DO accounts often have a droplet limit too low for 32 vCPU sizes. Ask support to raise it first.
+
+## Signing keys — read this
+
+The first build generates keys on the droplet. They are downloaded encrypted to
+`secrets/keys.tar.gz.enc` with your passphrase. Later builds upload them again. **Back up this file
+and its passphrase.** Without them, every ChaOS phone needs a bootloader unlock and a wipe before it
+can take another update. Set `CHAOS_KEYS_PASSPHRASE` in the environment to skip the prompt.
+
+## Flashing
+
+From the release dir, unzip `<device>-factory-<BUILD>.zip` and follow GrapheneOS's CLI install
+flow: unlock the bootloader, run `./flash-all.sh` (it flashes your `avb_custom_key`), then
+`fastboot flashing lock`. On boot, the yellow "different OS" screen shows your key fingerprint,
+which is expected.
+
+## OTA server
+
+Host these on `UPDATE_URL` (any static server): `<dev>-ota_update-<BUILD>.zip`,
+`<dev>-factory-<BUILD>.zip(.sig)` and the `<dev>-stable/beta/testing` metadata files from the
+release dir.
+
+## Known limits (release 1)
+
+- Prebuilt apps (Vanadium, etc.) and the build fingerprint still say GrapheneOS.
+- Prebuilt GrapheneOS kernels are used. To build your own, see grapheneos.org/build (`kernel_pixel_6.1`).
+- Commands in `remote/build.sh` follow grapheneos.org/build as of Dec 2026. If GrapheneOS
+  renames a script, the build fails and the log is saved to `logs/`.

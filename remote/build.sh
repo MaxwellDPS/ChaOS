@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Runs on the droplet (as root, inside tmux). Syncs GrapheneOS, applies ChaOS
+# branding, builds and signs a release for each device in $DEVICES.
+#
+# Layout:
+#   /build/chaos     scaffold uploaded from your machine (remote/, vendor/, config.env)
+#   /build/keys      signing keys, one dir per device (uploaded, or generated here)
+#   /build/src       GrapheneOS tree
+#   /build/releases  finished releases, pulled back by ./chaos
+#   /build/STATUS    current phase; /build/DONE or /build/FAILED at the end
+set -euo pipefail
+
+B=/build
+SCAFFOLD=$B/chaos
+SRC=$B/src
+KEYS=$B/keys
+OUT_REL=$B/releases
+# shellcheck disable=SC1091
+source "$SCAFFOLD/config.env"
+
+rm -f $B/DONE $B/FAILED
+mkdir -p "$SRC" "$KEYS" "$OUT_REL"
+
+phase() { echo "$*" > $B/STATUS; echo; echo "===== [$(date -u +%FT%TZ)] $* ====="; }
+on_exit() {
+  local rc=$?
+  if [[ $rc -ne 0 ]]; then
+    echo "FAILED (exit $rc) during: $(cat $B/STATUS 2>/dev/null)" | tee $B/FAILED
+  fi
+}
+trap on_exit EXIT
+
+if [[ $EUID -eq 0 ]]; then
+  phase "host setup"
+  bash "$SCAFFOLD/remote/setup-host.sh"
+  # adevtool refuses to run as root, and AOSP builds shouldn't anyway.
+  id builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
+  echo "chown /build to builder (can take a few minutes on a synced tree)"
+  chown -R builder:builder $B
+  exec runuser -u builder -- bash "$0" "$@"
+fi
+# --- from here on: unprivileged builder user ---
+git config --global user.name "ChaOS Builder"
+git config --global user.email "builder@chaos.invalid"
+git config --global color.ui false
+
+disk_gb=$(df -BG --output=size $B | tail -1 | tr -dc 0-9)
+echo "disk on $B: ${disk_gb} GiB total, $(df -BG --output=avail $B | tail -1 | tr -dc 0-9) GiB free"
+if (( disk_gb < MIN_DISK_GB )); then
+  echo "need a ${MIN_DISK_GB} GiB disk (source ~160 + build output), have ${disk_gb}. Pick a bigger DO_SIZE." >&2
+  exit 1
+fi
+
+# ---- resolve tags: group devices that share a tag so the tree syncs once per tag ----
+declare -A TAG_DEVICES=()
+for dev in $DEVICES; do
+  if [[ $GOS_TAG == auto ]]; then
+    tag=$(curl -fsS "https://releases.grapheneos.org/${dev}-stable" | awk '{print $1}')
+  else
+    tag=$GOS_TAG
+  fi
+  [[ $tag =~ ^[0-9]{10}$ ]] || { echo "bad tag '$tag' for $dev" >&2; exit 1; }
+  TAG_DEVICES[$tag]+="$dev "
+  echo "$dev -> GrapheneOS $tag"
+done
+
+# One build number for the whole run so all devices share a release id.
+export BUILD_DATETIME=$(date +%s)
+export BUILD_NUMBER=$(date -u -d "@$BUILD_DATETIME" +%Y%m%d%H)
+export OFFICIAL_BUILD=true
+echo "ChaOS build number: $BUILD_NUMBER"
+
+make_keys() {
+  local dev=$1 d=$KEYS/$1
+  if [[ -f $d/releasekey.pk8 && -f $d/avb.pem ]]; then
+    echo "keys: using existing keys for $dev"; return
+  fi
+  echo "keys: generating NEW keys for $dev (devices flashed with these need them for every future update)"
+  mkdir -p "$d"
+  (
+    cd "$d"
+    for k in releasekey platform shared media networkstack bluetooth sdk_sandbox gmscompat_lib nfc; do
+      # Empty passphrase: keys are encrypted on your machine instead (see ./chaos).
+      printf '\n' | "$SRC/development/tools/make_key" "$k" "/CN=${OS_NAME}/" >/dev/null 2>&1 || true
+      [[ -f $k.pk8 && -f $k.x509.pem ]] || { echo "make_key failed for $k" >&2; exit 1; }
+    done
+    openssl genrsa 4096 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out avb.pem
+    "$SRC/external/avb/avbtool.py" extract_public_key --key avb.pem --output avb_pkmd.bin
+    ssh-keygen -q -t ecdsa -b 521 -N '' -f id_ecdsa
+  )
+  touch "$KEYS/.new"
+}
+
+for tag in "${!TAG_DEVICES[@]}"; do
+  devs=${TAG_DEVICES[$tag]}
+
+  phase "sync $tag"
+  if [[ $(cat "$SRC/.chaos_synced_tag" 2>/dev/null) == "$tag" && ${FORCE_SYNC:-0} != 1 ]]; then
+    echo "tree already at $tag; skipping sync (FORCE_SYNC=1 to override)"
+  else
+    rm -f "$SRC/.chaos_synced_tag" "$SRC"/.chaos_adevtool_*
+    bash "$SCAFFOLD/remote/sync.sh" "$SRC" "$tag"
+    echo "$tag" > "$SRC/.chaos_synced_tag"
+  fi
+  cd "$SRC"
+
+  phase "branding $tag"
+  rm -rf "$SRC/vendor/chaos"
+  cp -a "$SCAFFOLD/vendor/chaos" "$SRC/vendor/chaos"
+  # Spaces would split PRODUCT_PRODUCT_PROPERTIES, so the property value uses underscores.
+  printf 'CHAOS_OS_NAME := %s\n' "${OS_NAME// /_}" > "$SRC/vendor/chaos/vars.mk"
+  echo "OEM apps: $(ls "$SRC/vendor/chaos/apps" 2>/dev/null | grep -vE '\.(bp|mk)$' | tr '\n' ' ')"
+  [[ -d $SRC/vendor/chaos/overlay ]] && echo "resource overlay: $(cd "$SRC/vendor/chaos/overlay" && find . -type f | tr '\n' ' ')"
+  bash "$SCAFFOLD/remote/brand.sh" "$SRC" "$OS_NAME" "$UPDATE_URL"
+
+  rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
+
+  phase "adevtool deps $tag"
+  export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+  yarn --cwd vendor/adevtool/ install
+
+  for dev in $devs; do
+    set +u   # envsetup/lunch are not nounset-clean
+    # shellcheck disable=SC1091
+    source build/envsetup.sh >/dev/null
+
+    phase "$dev: vendor files"
+    if [[ -f .chaos_adevtool_${dev}_$tag ]]; then
+      echo "vendor files for $dev @ $tag already generated; skipping"
+    else
+      if type adevtool >/dev/null 2>&1; then adevtool generate-all -d "$dev"
+      else vendor/adevtool/bin/run generate-all -d "$dev"; fi
+      touch ".chaos_adevtool_${dev}_$tag"
+    fi
+
+    phase "$dev: lunch + overlay"
+    lunch "$dev-cur-user"
+    pmk=$(get_build_var PRODUCT_MAKEFILE)
+    line='$(call inherit-product, vendor/chaos/chaos.mk)'
+    grep -qF "$line" "$pmk" || printf '\n# ChaOS\n%s\n' "$line" >> "$pmk"
+    echo "overlay added to $pmk"
+    lunch "$dev-cur-user"
+    first_anim=$(get_build_var PRODUCT_COPY_FILES | tr ' ' '\n' \
+                   | grep -E ':(product|system/product)/media/bootanimation\.zip$' | head -1 || true)
+    echo "boot animation copy rule in effect: $first_anim"
+    if [[ -z $first_anim ]]; then
+      echo "WARNING: could not read PRODUCT_COPY_FILES; will verify the animation after the build"
+    elif [[ $first_anim != vendor/chaos/* ]]; then
+      echo "another bootanimation.zip rule wins over ours: $first_anim" >&2; exit 1
+    fi
+
+    phase "$dev: build"
+    # Incremental only works for one device per run: two devices' out/ dirs don't fit on 400 GB.
+    if [[ ${INCREMENTAL:-0} == 1 && $(wc -w <<<"$DEVICES") -eq 1 && $(cat out/.chaos_dev 2>/dev/null) == "$dev" ]]; then
+      echo "incremental build: reusing out/"
+    else
+      rm -rf out
+    fi
+    mkdir -p out && echo "$dev" > out/.chaos_dev
+    m target-files-package
+    m otatools-package
+
+    built_anim=out/target/product/$dev/product/media/bootanimation.zip
+    if ! cmp -s "$built_anim" vendor/chaos/media/bootanimation.zip; then
+      echo "built image does not contain the ChaOS boot animation ($built_anim)" >&2; exit 1
+    fi
+    echo "boot animation verified in $built_anim"
+
+    phase "$dev: sign + release"
+    make_keys "$dev"
+    # Keys have no passphrase; answer the scripts' passphrase prompts with empty lines.
+    script/finalize.sh < <(yes '')
+    script/generate-release.sh "$dev" "$BUILD_NUMBER" < <(yes '')
+    set -u
+
+    rel=releases/$BUILD_NUMBER/release-$dev-$BUILD_NUMBER
+    [[ -d $rel ]] || { echo "expected release dir $rel missing" >&2; ls -R releases | head -50; exit 1; }
+    mkdir -p "$OUT_REL/$BUILD_NUMBER"
+    cp -a "$rel" "$OUT_REL/$BUILD_NUMBER/"
+    cp -a releases/$BUILD_NUMBER/*-{stable,beta,testing} "$OUT_REL/$BUILD_NUMBER/" 2>/dev/null || true
+    echo "$dev done: $(du -sh "$OUT_REL/$BUILD_NUMBER/release-$dev-$BUILD_NUMBER" | cut -f1)"
+
+    if [[ ${INCREMENTAL:-0} == 1 && $(wc -w <<<"$DEVICES") -eq 1 ]]; then
+      echo "keeping out/ for the next incremental build"
+    else
+      rm -rf out   # free disk before the next device
+    fi
+  done
+done
+
+phase "done"
+echo "$BUILD_NUMBER" > $B/DONE

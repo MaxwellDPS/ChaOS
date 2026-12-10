@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Apply ChaOS branding to a synced GrapheneOS tree. Safe to run more than once.
+# Usage: brand.sh <tree> <os_name> <update_url>
+set -euo pipefail
+TREE=$1 OS_NAME=$2 UPDATE_URL=$3
+cd "$TREE"
+
+# 1) Rename GrapheneOS -> ChaOS in user-visible string resources only.
+#    Only text between tags is touched, so resource names, package names
+#    (app.grapheneos.*) and URLs (grapheneos.org) stay as they are.
+SEARCH_DIRS=(packages/apps frameworks/base/core/res/res frameworks/base/packages)
+FILES=()
+while IFS= read -r f; do FILES+=("$f"); done < <(
+  grep -rl --include='*.xml' 'GrapheneOS' "${SEARCH_DIRS[@]}" 2>/dev/null \
+    | grep -E '/res/values[^/]*/[^/]+\.xml$' || true
+)
+echo "brand: ${#FILES[@]} resource files mention GrapheneOS"
+if (( ${#FILES[@]} )); then
+  OS_NAME="$OS_NAME" perl -pi -e \
+    's{>([^<]*)}{ my $t = $1; $t =~ s/GrapheneOS/$ENV{OS_NAME}/g; ">$t" }ge' "${FILES[@]}"
+fi
+left=$(grep -rl --include='*.xml' '>[^<]*GrapheneOS' "${SEARCH_DIRS[@]}" 2>/dev/null \
+         | grep -cE '/res/values[^/]*/' || true)
+echo "brand: resource files still showing GrapheneOS in text: $left"
+
+# 2) Point the Updater at our server instead of releases.grapheneos.org.
+UPD=packages/apps/Updater
+if [[ -d $UPD ]]; then
+  UFILES=()
+  while IFS= read -r f; do UFILES+=("$f"); done < <(
+    grep -rlE 'https?://releases\.grapheneos\.org' "$UPD" --include='*.xml' --include='*.java' --include='*.kt' || true)
+  if (( ${#UFILES[@]} == 0 )) && grep -rqF "$UPDATE_URL" "$UPD"; then
+    echo "brand: updater URL already set"
+  elif (( ${#UFILES[@]} == 0 )); then
+    echo "brand: WARNING no releases.grapheneos.org reference found in $UPD; check the update URL by hand" >&2
+  else
+    for f in "${UFILES[@]}"; do
+      perl -pi -e "s#https?://releases\.grapheneos\.org/?#${UPDATE_URL}#g" "$f"
+      echo "brand: updater URL set in $f"
+    done
+  fi
+else
+  echo "brand: WARNING $UPD not found" >&2
+fi
+
+# 3) Record what changed, for the build log.
+repo status 2>/dev/null | grep -E '^project ' || true

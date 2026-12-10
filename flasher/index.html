@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install ChaOS</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%2315112B%22/%3E%3Crect x=%223%22 y=%227%22 width=%2210%22 height=%222%22 fill=%22%2300F0A8%22/%3E%3C/svg%3E">
+<style>
+  :root {
+    --night: #15112B;
+    --surface: #201A3D;
+    --line: #3A3166;
+    --text: #ECE8FF;
+    --muted: #A49CCB;
+    --mint: #00F0A8;
+    --magenta: #FF2D8A;
+    --ui: "Avenir Next", "Avenir", "Segoe UI", system-ui, sans-serif;
+    --mono: Menlo, "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--night); color: var(--text); }
+  body {
+    font: 400 17px/1.55 var(--ui);
+    min-height: 100vh;
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  }
+  @media (max-width: 860px) { body { grid-template-columns: 1fr; } }
+
+  /* left: the wordmark that assembles with progress */
+  .stage {
+    position: sticky; top: 0; height: 100vh;
+    display: flex; flex-direction: column; justify-content: center;
+    padding: 6vh 5vw;
+  }
+  @media (max-width: 860px) { .stage { position: static; height: auto; padding: 32px 24px 8px; } }
+  #mark { width: 100%; aspect-ratio: 2 / 1; display: block; }
+  .status {
+    margin: 28px 0 0; min-height: 3.2em;
+    font-size: 19px; color: var(--muted); max-width: 34em;
+  }
+  .status strong { color: var(--text); font-weight: 600; }
+  .bar { height: 3px; background: var(--line); margin-top: 14px; border-radius: 2px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--mint); transition: width .3s linear; }
+
+  /* right: the ordered steps */
+  main { padding: 9vh 5vw 8vh 3vw; max-width: 640px; }
+  @media (max-width: 860px) { main { padding: 16px 24px 64px; } }
+  h1 { font-size: 34px; line-height: 1.15; font-weight: 700; margin: 0 0 8px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 36px; max-width: 32em; }
+
+  ol.steps { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+  .step {
+    counter-increment: s;
+    position: relative; padding: 0 0 30px 52px;
+    border-left: 2px solid var(--line); margin-left: 15px;
+  }
+  .step:last-child { border-left-color: transparent; }
+  .step::before {
+    content: counter(s);
+    position: absolute; left: -17px; top: -2px;
+    width: 32px; height: 32px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--night); border: 2px solid var(--line);
+    font: 600 15px/1 var(--ui); color: var(--muted);
+  }
+  .step h2 { font-size: 20px; font-weight: 600; margin: 0 0 4px; color: var(--muted); }
+  .step .body { display: none; }
+  .step.active::before { border-color: var(--mint); color: var(--text); }
+  .step.active h2 { color: var(--text); }
+  .step.active .body { display: block; }
+  .step.done { border-left-color: var(--mint); }
+  .step.done::before { content: "✓"; background: var(--mint); border-color: var(--mint); color: var(--night); }
+  .step.done h2 { color: var(--text); }
+  .step.danger.active::before { border-color: var(--magenta); }
+  .step p, .step li { color: var(--muted); max-width: 34em; }
+  .step ul { padding-left: 20px; margin: 8px 0 16px; }
+  .step b { color: var(--text); font-weight: 600; }
+
+  button {
+    font: 600 16px/1 var(--ui);
+    padding: 14px 22px; border-radius: 10px; border: 0; cursor: pointer;
+    background: var(--mint); color: var(--night); margin: 8px 12px 0 0;
+  }
+  button.danger { background: var(--magenta); color: #fff; }
+  button.quiet { background: transparent; color: var(--text); box-shadow: inset 0 0 0 2px var(--line); }
+  button:disabled { opacity: .45; cursor: progress; }
+  button:focus-visible, select:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+
+  .device {
+    display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px;
+    margin: 14px 0; padding: 14px 16px; background: var(--surface); border-radius: 10px;
+  }
+  .device dt { color: var(--muted); }
+  .device dd { margin: 0; font-family: var(--mono); font-size: 15px; overflow-wrap: anywhere; }
+  .warn { color: var(--magenta) !important; }
+  .error {
+    display: none; margin: 0 0 28px; padding: 14px 16px; border-radius: 10px;
+    background: color-mix(in srgb, var(--magenta) 16%, var(--night));
+    border: 1px solid var(--magenta);
+  }
+  .error.show { display: block; }
+  .reconnect {
+    display: none; margin-top: 16px; padding: 14px 16px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--mint);
+  }
+  .reconnect.show { display: block; }
+  .reconnect p { margin: 0 0 4px; color: var(--text); }
+  code { font-family: var(--mono); font-size: .9em; color: var(--text); }
+  @media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } }
+</style>
+</head>
+<body>
+  <section class="stage" aria-hidden="false">
+    <canvas id="mark" role="img" aria-label="ChaOS logo, filling in as installation progresses"></canvas>
+    <p class="status" id="status" role="status" aria-live="polite">Waiting for a phone.</p>
+    <div class="bar" aria-hidden="true"><i id="bar"></i></div>
+  </section>
+
+  <main>
+    <h1>Install ChaOS</h1>
+    <p class="lede" id="lede">Installs the latest ChaOS build on a Pixel 9 Pro XL, Pixel 9 Pro or Pixel 8 over USB. The phone is wiped.</p>
+    <div class="error" id="error" role="alert"></div>
+
+    <ol class="steps">
+      <li class="step active" id="s-prepare">
+        <h2>Prepare the phone</h2>
+        <div class="body">
+          <ul>
+            <li>Back up anything you need. Installing <b>erases everything</b> on the phone.</li>
+            <li>Coming from stock Android: open Settings › About phone, tap Build number 7 times, then turn on <b>OEM unlocking</b> in Settings › System › Developer options.</li>
+            <li>Turn the phone off. Hold <b>Volume Down</b> while plugging it into this computer. The bootloader screen appears.</li>
+            <li>Quit Android Studio and any other <code>adb</code> or <code>fastboot</code> tools, since they claim the USB connection.</li>
+          </ul>
+          <button id="b-ready">The phone shows the bootloader</button>
+        </div>
+      </li>
+
+      <li class="step" id="s-connect">
+        <h2>Connect</h2>
+        <div class="body">
+          <p>Chrome asks which device to use. Pick the Pixel.</p>
+          <button id="b-connect">Connect phone</button>
+          <dl class="device" id="device" hidden></dl>
+        </div>
+      </li>
+
+      <li class="step danger" id="s-unlock">
+        <h2>Unlock the bootloader</h2>
+        <div class="body">
+          <p>Unlocking lets the phone accept ChaOS. It wipes the phone. Confirm on the phone with the volume keys, then press Power.</p>
+          <button class="danger" id="b-unlock">Unlock bootloader</button>
+        </div>
+      </li>
+
+      <li class="step danger" id="s-install">
+        <h2>Install ChaOS</h2>
+        <div class="body">
+          <p id="install-what"></p>
+          <p>Takes about 10 minutes. Keep the phone plugged in and this tab open. The phone restarts a few times and this page picks it back up.</p>
+          <button class="danger" id="b-install">Install ChaOS</button>
+          <div class="reconnect" id="reconnect">
+            <p>The phone restarted. Reconnect it to continue.</p>
+            <button id="b-reconnect">Reconnect phone</button>
+          </div>
+        </div>
+      </li>
+
+      <li class="step" id="s-lock">
+        <h2>Lock the bootloader</h2>
+        <div class="body">
+          <p>Locking turns verified boot back on, so the phone refuses any OS not signed with your ChaOS keys. Confirm on the phone with the volume keys, then press Power.</p>
+          <button id="b-lock">Lock bootloader</button>
+          <button class="quiet" id="b-skip-lock">Leave unlocked</button>
+        </div>
+      </li>
+
+      <li class="step" id="s-done">
+        <h2>Start ChaOS</h2>
+        <div class="body">
+          <p>On every start, the phone shows a yellow notice that it is running a different operating system. The ID shown there should match this verified boot key fingerprint:</p>
+          <dl class="device"><dt>Key</dt><dd id="fingerprint"></dd></dl>
+          <button id="b-reboot">Restart phone</button>
+        </div>
+      </li>
+    </ol>
+  </main>
+
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

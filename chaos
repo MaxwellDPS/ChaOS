@@ -1,0 +1,559 @@
+#!/usr/bin/env bash
+# ChaOS build orchestrator: builds a GrapheneOS fork on a temporary DigitalOcean droplet.
+# Run ./chaos help for commands.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+cd "$HERE"
+STATE=${CHAOS_STATE:-$HERE/.state}
+RUN=$STATE/run.env
+TAG=${CHAOS_TAG:-chaos-build}
+ALL_TAGS="chaos-build chaos-snap"
+SNAP_PREFIX=chaos-src
+KEYS_ENC=$HERE/secrets/keys.tar.gz.enc
+
+die()  { echo "error: $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+
+# Settings that can be overridden per run from the environment, e.g.
+#   DEVICES=caiman INCREMENTAL=1 ./chaos resume
+OVERRIDABLE="DEVICES GOS_TAG UPDATE_URL OS_NAME INCREMENTAL FORCE_SYNC KEEP_AFTER_BUILD KEEP_ON_FAIL MAX_HOURS DO_SIZE DO_REGION USE_SRC_SNAPSHOT"
+REMOTE_VARS="DEVICES GOS_TAG UPDATE_URL OS_NAME INCREMENTAL FORCE_SYNC"
+load_config() {
+  [[ -f config.env ]] || die "no config.env. Run ./chaos init"
+  local v saved
+  if [[ -z ${_ENV_SAVED:-} ]]; then
+    for v in $OVERRIDABLE; do
+      if [[ -n ${!v+x} ]]; then printf -v "_ENV_$v" '%s' "${!v}"; fi
+    done
+    _ENV_SAVED=1
+  fi
+  # shellcheck disable=SC1091
+  source config.env
+  for v in $OVERRIDABLE; do
+    saved="_ENV_$v"
+    if [[ -n ${!saved+x} ]]; then printf -v "$v" '%s' "${!saved}"; fi
+  done
+  return 0
+}
+# config.env for the droplet: no deadman token, env overrides applied.
+write_remote_config() {
+  local v
+  grep -v '^DO_SELF_DESTRUCT_TOKEN=' config.env > "$STATE/config.remote.env"
+  for v in $REMOTE_VARS; do printf '%s=%q\n' "$v" "${!v:-}" >> "$STATE/config.remote.env"; done
+}
+need_doctl() {
+  command -v doctl >/dev/null || die "doctl not installed: brew install doctl && doctl auth init"
+  doctl account get >/dev/null 2>&1 || die "doctl not authenticated: doctl auth init"
+}
+load_run() { [[ -f $RUN ]] || die "no active run (.state/run.env missing)"; source "$RUN"; }
+save_run() { printf '%s=%q\n' "$@" >> "$RUN"; }   # save_run KEY VALUE
+
+ssh_opts() {
+  echo -i "$STATE/id_ed25519" -o UserKnownHostsFile="$STATE/known_hosts" \
+       -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+       -o ServerAliveInterval=30 -o LogLevel=ERROR
+}
+rsh() { # shellcheck disable=SC2046
+  ssh $(ssh_opts) "root@$DROPLET_IP" "$@"; }
+
+hourly_price() {
+  doctl compute size list -o json | jq -r --arg s "$1" '.[] | select(.slug==$s) | .price_hourly'
+}
+
+get_passphrase() {
+  # macOS Keychain entry (service chaos-keys-passphrase) is used if present.
+  if [[ -z ${CHAOS_KEYS_PASSPHRASE:-} ]] && command -v security >/dev/null; then
+    CHAOS_KEYS_PASSPHRASE=$(security find-generic-password -a chaos -s chaos-keys-passphrase -w 2>/dev/null || true)
+  fi
+  [[ -n ${CHAOS_KEYS_PASSPHRASE:-} ]] && { export CHAOS_KEYS_PASSPHRASE; return; }
+  local p1 p2
+  if [[ -f $KEYS_ENC ]]; then
+    read -rsp "Passphrase for secrets/keys.tar.gz.enc: " p1; echo
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "pass:$p1" -in "$KEYS_ENC" \
+      | tar tzf - >/dev/null 2>&1 || die "wrong passphrase"
+  else
+    echo "No signing keys yet. New keys will be made on the droplet and saved here,"
+    echo "encrypted with a passphrase you choose now."
+    read -rsp "New key passphrase: " p1; echo
+    read -rsp "Repeat: " p2; echo
+    [[ $p1 == "$p2" && ${#p1} -ge 12 ]] || die "passphrases differ or shorter than 12 chars"
+  fi
+  export CHAOS_KEYS_PASSPHRASE=$p1
+}
+
+
+# Use the newest source snapshot (./chaos snapshot) if enabled and compatible.
+pick_image() {
+  IMAGE_NOTE="(stock)"
+  [[ ${USE_SRC_SNAPSHOT:-1} == 1 ]] || return 0
+  local snap disk
+  snap=$(doctl compute snapshot list --resource droplet -o json 2>/dev/null | jq -c --arg p "$SNAP_PREFIX-" --arg r "$DO_REGION" \
+          '[.[] | select((.name|startswith($p)) and (.regions|index($r)))] | sort_by(.created_at) | last // empty')
+  [[ -n $snap ]] || return 0
+  disk=$(doctl compute size list -o json | jq -r --arg s "$DO_SIZE" '.[]|select(.slug==$s)|.disk')
+  if (( $(jq -r .min_disk_size <<<"$snap") > disk )); then
+    echo "note: snapshot $(jq -r .name <<<"$snap") needs a bigger disk than $DO_SIZE; using stock image" >&2
+    return 0
+  fi
+  DO_IMAGE=$(jq -r .id <<<"$snap")
+  IMAGE_NOTE="(source snapshot $(jq -r .name <<<"$snap"))"
+}
+
+# ---------------------------------------------------------------- teardown
+teardown() {
+  [[ -f $RUN ]] || { info "nothing to tear down"; return 0; }
+  # shellcheck disable=SC1090
+  source "$RUN"
+  if [[ -n ${DROPLET_ID:-} ]]; then
+    info "deleting droplet $DROPLET_ID"
+    doctl compute droplet delete -f "$DROPLET_ID" || echo "WARNING: droplet delete failed" >&2
+  fi
+  if [[ -n ${SSH_KEY_ID:-} ]]; then
+    info "deleting temporary ssh key $SSH_KEY_ID"
+    doctl compute ssh-key delete -f "$SSH_KEY_ID" || echo "WARNING: ssh key delete failed" >&2
+  fi
+  local left i
+  for i in 1 2 3 4 5 6; do
+    left=$(doctl compute droplet list --tag-name "$TAG" --format ID --no-header 2>/dev/null || true)
+    [[ -z $left ]] && break; sleep 5
+  done
+  if [[ -n $left ]]; then
+    echo "WARNING: droplets tagged $TAG still exist: $left  (run ./chaos nuke)" >&2
+  else
+    info "no $TAG droplets left; billing stopped"
+    rm -rf "$STATE"
+  fi
+}
+
+# ---------------------------------------------------------------- fetch
+fetch() {
+  load_run
+  mkdir -p releases logs
+  info "downloading releases"
+  rsync -a --partial --progress -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" releases/
+  rsh 'cat /build/build.log' > "logs/build-$(date +%Y%m%d-%H%M%S).log" || true
+  if rsh 'test -f /build/keys/.new'; then
+    get_passphrase
+    info "saving new signing keys to secrets/keys.tar.gz.enc"
+    mkdir -p secrets
+    [[ -f $KEYS_ENC ]] && cp "$KEYS_ENC" "$KEYS_ENC.bak-$(date +%Y%m%d-%H%M%S)"
+    rsh 'tar czf - -C /build/keys --exclude=.new .' \
+      | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:CHAOS_KEYS_PASSPHRASE \
+          -out "$KEYS_ENC.tmp"
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE \
+        -in "$KEYS_ENC.tmp" | tar tzf - | grep -q 'avb.pem' || die "key archive check failed; droplet kept"
+    mv "$KEYS_ENC.tmp" "$KEYS_ENC"
+    echo "!! Back up secrets/keys.tar.gz.enc and its passphrase. Lose them and every"
+    echo "!! ChaOS phone needs a wipe + reflash to take another update."
+  fi
+}
+
+# ---------------------------------------------------------------- build
+upload_and_start() {
+  info "uploading scaffold"
+  rsh 'mkdir -p /build/chaos /build/keys && chmod 700 /build/keys' || return 1
+  write_remote_config
+  rsync -a -e "ssh $(ssh_opts)" remote vendor "root@$DROPLET_IP:/build/chaos/" || return 1
+  rsync -a -e "ssh $(ssh_opts)" "$STATE/config.remote.env" "root@$DROPLET_IP:/build/chaos/config.env" || return 1
+  if [[ -f $KEYS_ENC ]]; then
+    info "uploading signing keys"
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE -in "$KEYS_ENC" \
+      | rsh 'tar xzf - -C /build/keys' || return 1
+  fi
+
+  info "starting build in tmux session 'build'"
+  # Stop any previous run completely (tmux server + every builder process, e.g. ninja),
+  # then start fresh and confirm the session exists.
+  rsh 'tmux kill-server 2>/dev/null; pkill -u builder 2>/dev/null; sleep 3
+       for i in 1 2 3 4 5; do
+         tmux new -d -s build "bash /build/chaos/remote/build.sh 2>&1 | tee /build/build.log" && break
+         sleep 2
+       done
+       sleep 2; tmux has-session -t build' || return 1
+
+}
+
+# Re-upload scaffold and restart build.sh on the existing droplet (after a fix).
+cmd_resume() {
+  local keep=${KEEP_AFTER_BUILD:-}
+  [[ ${1:-} == --keep ]] && keep=1
+  load_config; need_doctl; load_run
+  [[ -n $keep ]] && KEEP_AFTER_BUILD=$keep
+  [[ -f $KEYS_ENC ]] && get_passphrase
+  # The droplet holds a synced tree: a failure while (re)starting must NOT delete it.
+  if ! upload_and_start; then
+    die "could not restart the build; droplet KEPT. Retry ./chaos resume, or ./chaos teardown"
+  fi
+  trap 'echo; info "cleaning up"; teardown' EXIT
+  watch_build
+}
+
+cmd_build() {
+  local detach=0 assume_yes=0
+  for a in "$@"; do case $a in
+    --detach) detach=1 ;; -y|--yes) assume_yes=1 ;; --keep) export KEEP_AFTER_BUILD=1 ;;
+    *) die "unknown flag $a" ;;
+  esac; done
+
+  load_config; need_doctl
+  [[ -f $RUN ]] && die "a run is already active. ./chaos status, then ./chaos teardown"
+  [[ -f vendor/chaos/media/bootanimation.zip ]] || die "no boot animation. Run ./chaos bootanim"
+
+  pick_image
+  local price est cap
+  price=$(hourly_price "$DO_SIZE")
+  [[ -n $price && $price != null ]] || die "size $DO_SIZE not offered. See ./chaos sizes"
+  doctl compute size list -o json | jq -e --arg s "$DO_SIZE" --arg r "$DO_REGION" \
+    '.[] | select(.slug==$s) | .regions | index($r)' >/dev/null \
+    || die "$DO_SIZE not available in $DO_REGION. Regions: $(doctl compute size list -o json | jq -r --arg s "$DO_SIZE" '.[]|select(.slug==$s)|.regions|join(" ")')"
+  est=$(awk -v p="$price" -v h="$EST_HOURS" 'BEGIN{printf "%.2f", p*h}')
+  cap=$(awk -v p="$price" -v h="$MAX_HOURS" 'BEGIN{printf "%.2f", p*h}')
+
+  cat <<EOF
+Plan
+  devices     : $DEVICES   (base: GrapheneOS $GOS_TAG)
+  image       : $DO_IMAGE ${IMAGE_NOTE:-}
+  droplet     : $DO_SIZE in $DO_REGION, \$$price/hr
+  estimate    : ~${EST_HOURS}h = ~\$$est
+  hard cap    : ${MAX_HOURS}h = \$$cap $( [[ -n $DO_SELF_DESTRUCT_TOKEN ]] && echo "(self-destruct armed)" || echo "(NO self-destruct token: only this terminal can stop billing)")
+  mode        : $( ((detach)) && echo "detached: you must run ./chaos fetch && ./chaos teardown" || echo "attached: droplet is deleted when this command exits (Ctrl-C = abort + delete)")
+EOF
+  if ((!assume_yes)); then
+    read -rp "Create droplet and start? [y/N] " ok; [[ $ok == [yY]* ]] || exit 0
+  fi
+  get_passphrase
+
+  mkdir -p "$STATE"; chmod 700 "$STATE"; : > "$RUN"
+  ssh-keygen -q -t ed25519 -N '' -C chaos-build -f "$STATE/id_ed25519"
+  local name; name=$TAG-$(date +%Y%m%d-%H%M%S)
+  save_run RUN_NAME "$name"; save_run STARTED "$(date +%s)"; save_run PRICE "$price"
+
+  ((detach)) || trap 'echo; info "cleaning up"; teardown' EXIT
+
+  info "importing temporary ssh key"
+  SSH_KEY_ID=$(doctl compute ssh-key import "$name" --public-key-file "$STATE/id_ed25519.pub" -o json | jq -r '.[0].id')
+  save_run SSH_KEY_ID "$SSH_KEY_ID"
+
+  local ud_args=()
+  if [[ -n $DO_SELF_DESTRUCT_TOKEN ]]; then
+    cat > "$STATE/user-data.sh" <<EOF
+#!/bin/bash
+# Deadman switch: delete this droplet after ${MAX_HOURS}h no matter what.
+ID=\$(curl -fsS http://169.254.169.254/metadata/v1/id)
+cat > /usr/local/sbin/chaos-selfdestruct <<EOS
+#!/bin/bash
+curl -fsS -X DELETE -H "Authorization: Bearer ${DO_SELF_DESTRUCT_TOKEN}" https://api.digitalocean.com/v2/droplets/\$ID
+EOS
+chmod 700 /usr/local/sbin/chaos-selfdestruct
+systemd-run --unit=chaos-deadman --on-active=${MAX_HOURS}h /usr/local/sbin/chaos-selfdestruct
+EOF
+    ud_args=(--user-data-file "$STATE/user-data.sh")
+  fi
+
+  info "creating droplet $name"
+  local js
+  js=$(doctl compute droplet create "$name" --region "$DO_REGION" --size "$DO_SIZE" \
+         --image "$DO_IMAGE" --ssh-keys "$SSH_KEY_ID" --tag-name "$TAG" \
+         ${ud_args[@]+"${ud_args[@]}"} --wait -o json)
+  rm -f "$STATE/user-data.sh"
+  DROPLET_ID=$(jq -r '.[0].id' <<<"$js")
+  DROPLET_IP=$(jq -r '.[0].networks.v4[] | select(.type=="public") | .ip_address' <<<"$js" | head -1)
+  save_run DROPLET_ID "$DROPLET_ID"; save_run DROPLET_IP "$DROPLET_IP"
+  info "droplet $DROPLET_ID at $DROPLET_IP"
+
+  info "waiting for ssh"
+  local i
+  for i in $(seq 60); do rsh true 2>/dev/null && break; sleep 5; done
+  rsh true || die "ssh never came up"
+
+  upload_and_start
+
+  if ((detach)); then
+    echo "Detached. Watch: ./chaos status | ./chaos logs. When done: ./chaos fetch && ./chaos teardown"
+    exit 0
+  fi
+  watch_build
+}
+
+watch_build() {
+  local mode=${1:-build}
+  load_config; load_run
+  local fails=0 out
+  while true; do
+    sleep 60
+    local el; el=$(( $(date +%s) - STARTED ))
+    if (( el > MAX_HOURS * 3600 )); then echo "hit MAX_HOURS=$MAX_HOURS" >&2; exit 1; fi
+    if ! out=$(rsh 'cat /build/STATUS 2>/dev/null; echo "|"; \
+                    [ -f /build/DONE ] && echo DONE; [ -f /build/FAILED ] && echo FAILED; \
+                    tmux has-session -t build 2>/dev/null || echo NOSESSION; echo "|"; \
+                    tail -n1 /build/build.log 2>/dev/null | cut -c1-120' 2>/dev/null); then
+      fails=$((fails+1)); echo "ssh check failed ($fails)"; continue
+    fi
+    fails=0
+    local phase flags last
+    phase=$(cut -d'|' -f1 <<<"$(tr '\n' ' ' <<<"$out")")
+    flags=$(cut -d'|' -f2 <<<"$(tr '\n' ' ' <<<"$out")")
+    last=$(cut -d'|' -f3- <<<"$(tr '\n' ' ' <<<"$out")")
+    printf '[%dh%02dm  ~$%s] %s| %s\n' $((el/3600)) $((el%3600/60)) \
+      "$(awk -v p="$PRICE" -v s="$el" 'BEGIN{printf "%.2f", p*s/3600}')" "$phase" "$last"
+    if [[ $flags == *DONE* ]]; then
+      info "remote job finished"
+      [[ $mode == snap ]] && return 0
+      if ( fetch ); then
+        if [[ ${KEEP_AFTER_BUILD:-0} == 1 ]]; then
+          trap - EXIT
+          echo "KEEP_AFTER_BUILD=1: droplet kept (\$$PRICE/hr). Iterate: ./chaos resume. Done: ./chaos teardown" >&2
+        fi
+        return 0
+      fi
+      trap - EXIT
+      echo "download failed: droplet KEPT so releases/keys are not lost. Retry ./chaos fetch, then ./chaos teardown" >&2
+      exit 1
+    fi
+    if [[ $flags == *FAILED* || $flags == *NOSESSION* ]]; then
+      echo "build FAILED: $(rsh 'cat /build/FAILED' 2>/dev/null || echo 'build process vanished')" >&2
+      mkdir -p logs; rsh 'cat /build/build.log' > "logs/failed-$(date +%Y%m%d-%H%M%S).log" || true
+      echo "log saved in logs/" >&2
+      if [[ ${KEEP_ON_FAIL:-0} == 1 ]]; then
+        trap - EXIT
+        echo "KEEP_ON_FAIL=1: droplet kept for debugging (\$$PRICE/hr). ./chaos ssh, then ./chaos teardown" >&2
+      fi
+      exit 1
+    fi
+  done
+}
+
+
+# ---------------------------------------------------------------- source snapshot
+# Cheap droplet: tools + synced source (.repo only), powered off, snapshotted, deleted.
+cmd_snapshot() {
+  load_config; need_doctl
+  [[ -f $RUN ]] && die "a snapshot run is already active: ./chaos --snap status / --snap teardown"
+  local size=${SNAP_SIZE:-s-8vcpu-16gb} price name
+  price=$(hourly_price "$size")
+  [[ -n $price && $price != null ]] || die "SNAP_SIZE $size not offered"
+  echo "Source snapshot: $size in $DO_REGION, \$$price/hr for ~1-2h, then ~\$0.06/GB-month for the snapshot."
+
+  mkdir -p "$STATE"; chmod 700 "$STATE"; : > "$RUN"
+  ssh-keygen -q -t ed25519 -N '' -C "$TAG" -f "$STATE/id_ed25519"
+  name=$TAG-$(date +%Y%m%d-%H%M%S)
+  save_run RUN_NAME "$name"; save_run STARTED "$(date +%s)"; save_run PRICE "$price"
+  trap 'echo; info "cleaning up"; teardown' EXIT
+
+  SSH_KEY_ID=$(doctl compute ssh-key import "$name" --public-key-file "$STATE/id_ed25519.pub" -o json | jq -r '.[0].id')
+  save_run SSH_KEY_ID "$SSH_KEY_ID"
+  local js
+  js=$(doctl compute droplet create "$name" --region "$DO_REGION" --size "$size" \
+         --image "${SNAP_BASE_IMAGE:-ubuntu-24-04-x64}" --ssh-keys "$SSH_KEY_ID" --tag-name "$TAG" --wait -o json)
+  DROPLET_ID=$(jq -r '.[0].id' <<<"$js")
+  DROPLET_IP=$(jq -r '.[0].networks.v4[] | select(.type=="public") | .ip_address' <<<"$js" | head -1)
+  save_run DROPLET_ID "$DROPLET_ID"; save_run DROPLET_IP "$DROPLET_IP"
+  info "droplet $DROPLET_ID at $DROPLET_IP"
+
+  local i
+  for i in $(seq 60); do rsh true 2>/dev/null && break; sleep 5; done
+  rsh true || die "ssh never came up"
+  rsh 'mkdir -p /build/chaos'
+  write_remote_config
+  rsync -a -e "ssh $(ssh_opts)" remote "root@$DROPLET_IP:/build/chaos/"
+  rsync -a -e "ssh $(ssh_opts)" "$STATE/config.remote.env" "root@$DROPLET_IP:/build/chaos/config.env"
+  rsh "tmux new -d -s build 'bash /build/chaos/remote/snapshot-prep.sh 2>&1 | tee /build/build.log'"
+  watch_build snap
+
+  local tag snap_name
+  tag=$(rsh 'cat /build/SRC_TAG')
+  mkdir -p logs; rsh 'cat /build/build.log' > "logs/snapshot-$(date +%Y%m%d-%H%M%S).log" || true
+  info "sealing droplet (removing temp ssh key, powering off)"
+  rsh ': > /root/.ssh/authorized_keys; rm -rf /build/chaos /build/build.log /build/STATUS /build/DONE; cloud-init clean --logs >/dev/null 2>&1; sync; nohup sh -c "sleep 2; poweroff" >/dev/null 2>&1 &' || true
+  for i in $(seq 36); do
+    [[ $(doctl compute droplet get "$DROPLET_ID" --format Status --no-header) == off ]] && break; sleep 5
+  done
+  [[ $(doctl compute droplet get "$DROPLET_ID" --format Status --no-header) == off ]] \
+    || doctl compute droplet-action power-off "$DROPLET_ID" --wait >/dev/null
+
+  snap_name=$SNAP_PREFIX-$tag-$(date +%Y%m%d%H%M)
+  info "snapshotting as $snap_name (this takes a while)"
+  doctl compute droplet-action snapshot "$DROPLET_ID" --snapshot-name "$snap_name" --wait >/dev/null
+  local new_id
+  new_id=$(doctl compute snapshot list --resource droplet -o json | jq -r --arg n "$snap_name" '.[]|select(.name==$n)|.id')
+  [[ -n $new_id ]] || die "snapshot $snap_name not found after action"
+  doctl compute snapshot get "$new_id" --format Name,Size,MinDiskSize,Regions
+  # keep only the newest source snapshot to limit storage cost
+  doctl compute snapshot list --resource droplet -o json \
+    | jq -r --arg p "$SNAP_PREFIX-" --arg keep "$new_id" '.[]|select((.name|startswith($p)) and .id!=$keep)|.id' \
+    | while read -r old; do info "deleting old snapshot $old"; doctl compute snapshot delete -f "$old"; done
+  info "builds will now start from $snap_name (USE_SRC_SNAPSHOT=1)"
+}
+
+cmd_snapshots() {
+  need_doctl
+  doctl compute snapshot list --resource droplet -o json | jq -r --arg p "$SNAP_PREFIX-" \
+    '["NAME","GB","MIN_DISK","CREATED"], (.[]|select(.name|startswith($p))|[.name,.size_gigabytes,.min_disk_size,.created_at]) | @tsv'
+}
+
+# ---------------------------------------------------------------- other commands
+cmd_init() {
+  [[ -f config.env ]] || { cp config.env.example config.env; info "created config.env (edit it)"; }
+  command -v doctl >/dev/null || { info "installing doctl"; brew install doctl; }
+  doctl account get >/dev/null 2>&1 || { info "authenticate doctl with a DigitalOcean API token"; doctl auth init; }
+  doctl account get
+  [[ -f vendor/chaos/media/bootanimation.zip ]] || cmd_bootanim
+}
+
+cmd_bootanim() {
+  local args=("$@")
+  # default: generated animation spelling the OS name
+  if (( ${#args[@]} == 0 )); then
+    [[ -f config.env ]] && load_config
+    args=(--text "${OS_NAME:-ChaOS}")
+  fi
+  python3 branding/make_bootanimation.py "${args[@]}" --out vendor/chaos/media/bootanimation.zip \
+    --preview branding/preview.gif
+}
+
+set_config() { # set_config KEY VALUE  (edits config.env in place, keeps comments)
+  local k=$1 v=$2 q
+  printf -v q '%q' "$v"
+  if grep -q "^$k=" config.env; then
+    K="$k" Q="$q" perl -pi -e 's/^\Q$ENV{K}\E=.*/$ENV{K}=$ENV{Q}/' config.env
+  else
+    printf '%s=%s\n' "$k" "$q" >> config.env
+  fi
+}
+
+cmd_name() {
+  [[ -n ${1:-} ]] || die "usage: ./chaos name <NewName>"
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,30}$ ]] || die "name: letters, digits, space . _ - (max 31 chars)"
+  load_config
+  set_config OS_NAME "$1"
+  info "OS_NAME=$1 (next build renames GrapheneOS -> $1 in system text)"
+  if [[ $(cat vendor/chaos/media/bootanimation.source 2>/dev/null) == text:* ]]; then
+    info "regenerating text boot animation"
+    cmd_bootanim --text "$1"
+  else
+    echo "boot animation is custom ($(cat vendor/chaos/media/bootanimation.source 2>/dev/null)); left as is"
+  fi
+}
+
+cmd_show() {
+  load_config
+  echo "OS name      : $OS_NAME"
+  echo "devices      : $DEVICES   (GrapheneOS tag: $GOS_TAG)"
+  echo "update URL   : $UPDATE_URL"
+  if [[ -f vendor/chaos/media/bootanimation.zip ]]; then
+    echo "boot anim    : $(cat vendor/chaos/media/bootanimation.source 2>/dev/null || echo '?')  ($(du -h vendor/chaos/media/bootanimation.zip | cut -f1))"
+  else
+    echo "boot anim    : MISSING (./chaos bootanim)"
+  fi
+  local wp=vendor/chaos/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png
+  if [[ -f $wp ]]; then
+    echo "wallpaper    : custom ($(python3 -c "from PIL import Image;print('%dx%d'%Image.open('$wp').size)"))"
+  else
+    echo "wallpaper    : stock"
+  fi
+  echo "OEM apps     :"
+  python3 branding/apps.py list | sed 's/^/  /'
+}
+
+cmd_sizes() {
+  need_doctl
+  printf '%-22s %5s %7s %7s %9s\n' SLUG VCPU RAM_GB DISK_GB USD/HR
+  doctl compute size list -o json | jq -r '.[] | select(.available and .memory >= 32768 and .disk >= 300 and (.slug|startswith("gpu")|not))
+      | [.slug, .vcpus, (.memory/1024), .disk, .price_hourly] | @tsv' \
+    | sort -t$'\t' -k5 -g | awk -F'\t' '{printf "%-22s %5s %7s %7s %9.3f\n",$1,$2,$3,$4,$5}'
+}
+
+cmd_status() {
+  need_doctl
+  if [[ -f $RUN ]]; then
+    load_run
+    local el; el=$(( $(date +%s) - STARTED ))
+    echo "run $RUN_NAME: droplet ${DROPLET_ID:-?} ${DROPLET_IP:-}, up $((el/3600))h$((el%3600/60))m, ~\$$(awk -v p="$PRICE" -v s="$el" 'BEGIN{printf "%.2f", p*s/3600}')"
+    [[ -n ${DROPLET_IP:-} ]] && rsh 'echo "phase: $(cat /build/STATUS 2>/dev/null)"; ls /build/DONE /build/FAILED 2>/dev/null; df -h /build | tail -1' || true
+  else
+    echo "no active run"
+  fi
+  local t
+  for t in $ALL_TAGS; do
+    echo "droplets tagged $t:"
+    doctl compute droplet list --tag-name "$t" --format ID,Name,PublicIPv4,SizeSlug,Status
+  done
+  echo "source snapshots:"; cmd_snapshots
+}
+
+cmd_nuke() {
+  need_doctl
+  local t keys
+  keys='.[] | select(.name|test("^chaos-(build|snap)-"))'
+  echo "This deletes EVERY droplet tagged $ALL_TAGS and their temp ssh keys (snapshots are kept):"
+  for t in $ALL_TAGS; do doctl compute droplet list --tag-name "$t" --format ID,Name,Status --no-header; done
+  doctl compute ssh-key list -o json | jq -r "$keys | \"\\(.id)\\t\\(.name)\""
+  read -rp "Delete all of these? [y/N] " ok; [[ $ok == [yY]* ]] || exit 0
+  for t in $ALL_TAGS; do doctl compute droplet delete -f --tag-name "$t" 2>/dev/null || true; done
+  doctl compute ssh-key list -o json | jq -r "$keys | .id" \
+    | while read -r id; do doctl compute ssh-key delete -f "$id"; done
+  rm -rf "$HERE/.state" "$HERE/.state-snap"
+  info "done"
+}
+
+usage() {
+  cat <<EOF
+usage: ./chaos <command>
+  init            create config.env, install + auth doctl, make boot animation
+customize (takes effect on the next build/resume):
+  show            current name, boot animation, wallpaper, OEM apps
+  name <Name>     rename the OS (regenerates the text boot animation)
+  bootanim [opts] boot animation: no args = text of OS name; --text T;
+                  --video clip.mp4; --zip ready-made.zip
+  wallpaper <img> set default wallpaper (--reset for stock)
+  app add <apk> [--cert platform|presigned] [--no-privileged] [--grant-runtime]
+                  bake in an OEM app with system permissions
+  app list | app rm <Name>
+install:
+  flasher [--port N]
+                  web installer on http://localhost:8484 (Chrome): plug in the phone, click through
+build:
+  sizes           list droplet sizes that can build (>=32 GiB RAM, >=300 GB disk)
+  build [--detach] [-y] [--keep]
+                  create droplet, build + sign, download, delete droplet
+  resume [--keep] after a fix: re-upload scaffold, restart build on same droplet
+  snapshot        make a source snapshot (tools + synced tree) so builds skip the full sync
+  snapshots       list source snapshots
+  --snap <cmd>    run status/logs/ssh/teardown against the snapshot droplet
+  status          show active run and any $TAG droplets
+  logs            follow the remote build log
+  ssh             shell on the build droplet
+  fetch           download releases (+ new keys) from the droplet
+  teardown        delete this run's droplet and ssh key
+  nuke            delete ALL $TAG droplets and keys (orphan cleanup)
+EOF
+}
+
+if [[ ${1:-} == --snap ]]; then   # operate on the snapshot run instead of the build run
+  STATE=$HERE/.state-snap; RUN=$STATE/run.env; TAG=chaos-snap; shift
+fi
+cmd=${1:-help}; shift || true
+case $cmd in
+  init)     cmd_init ;;
+  bootanim) cmd_bootanim "$@" ;;
+  name)     cmd_name "$@" ;;
+  wallpaper) python3 branding/wallpaper.py "$@" ;;
+  app)      python3 branding/apps.py "$@" ;;
+  show)     cmd_show ;;
+  flasher)  exec python3 -I flasher/serve.py "$@" ;;
+  sizes)    cmd_sizes ;;
+  build)    cmd_build "$@" ;;
+  resume)   cmd_resume "$@" ;;
+  snapshot) STATE=$HERE/.state-snap; RUN=$STATE/run.env; TAG=chaos-snap; cmd_snapshot ;;
+  snapshots) cmd_snapshots ;;
+  status)   cmd_status ;;
+  logs)     need_doctl; load_run; rsh 'tail -n 50 -f /build/build.log' ;;
+  ssh)      load_run; # shellcheck disable=SC2046
+            exec ssh $(ssh_opts) -t "root@$DROPLET_IP" 'tmux attach -t build 2>/dev/null || bash -l' ;;
+  fetch)    need_doctl; load_config; fetch ;;
+  teardown) need_doctl; teardown ;;
+  nuke)     cmd_nuke ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

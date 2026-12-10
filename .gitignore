@@ -1,0 +1,13 @@
+config.env
+.state/
+secrets/*
+!secrets/.keep
+releases/*
+!releases/.keep
+logs/*
+!logs/.keep
+branding/preview.gif
+__pycache__/
+# OEM APKs are large binaries (GitHub caps files at 100 MB); app.json is tracked
+vendor/chaos/apps/*/*.apk
+flasher/releases.json
