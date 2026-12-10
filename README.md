@@ -36,6 +36,7 @@ python3 branding/make_wallpaper.py out.png   # generate a ChaOS-style wallpaper
 ./chaos app add MyApp.apk --cert presigned   # privileged, keeps dev signature (store updates still work)
 ./chaos app add MyApp.apk --no-privileged    # plain preinstalled app
 ./chaos app add MyApp.apk --grant-runtime    # also pre-grant camera/location/BT/... runtime perms
+./chaos app add MyApp.apk --power-save-allowlist  # exempt from Doze (always-on scanners)
 ./chaos app list
 ./chaos app rm MyApp
 ```

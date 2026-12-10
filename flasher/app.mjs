@@ -4,7 +4,7 @@ import { FastbootDevice, configureZip, USER_ACTION_MAP } from "./vendor/fastboot
 
 configureZip({ useWebWorkers: false });
 
-const DEVICE_NAMES = { komodo: "Pixel 9 Pro XL", caiman: "Pixel 9 Pro", shiba: "Pixel 8" };
+const DEVICE_NAMES = { komodo: "Pixel 9 Pro XL", comet: "Pixel 9 Pro Fold", caiman: "Pixel 9 Pro", shiba: "Pixel 8" };
 const $ = (id) => document.getElementById(id);
 const STEPS = ["prepare", "connect", "unlock", "install", "lock", "done"];
 

@@ -149,6 +149,92 @@ fetch() {
   fi
 }
 
+# ---------------------------------------------------------------- app push (no OS build)
+# Update one OEM app on a connected ChaOS phone over adb, signed with that device's
+# platform key from secrets/keys.tar.gz.enc. Android installs it as an update to the
+# system app (in /data); it stays privileged. Undo with: ./chaos app revert <Name>.
+cmd_app_push() {
+  local action=$1; shift
+  local name="" apk="" serial=${ANDROID_SERIAL:-}
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --apk) apk=$2; shift 2 ;;
+      -s|--serial) serial=$2; shift 2 ;;
+      -*) die "unknown option $1" ;;
+      *) name=$1; shift ;;
+    esac
+  done
+  [[ -n $name ]] || die "usage: ./chaos app push <Name> [--apk file.apk] [-s serial] | app revert <Name>"
+  local conf=vendor/chaos/apps/$name/app.json
+  [[ -f $conf ]] || die "no OEM app '$name' (see ./chaos app list)"
+  local pkg cert
+  pkg=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["package"])' "$conf")
+  cert=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cert"])' "$conf")
+  command -v adb >/dev/null || die "adb not found"
+  local A=(adb); [[ -n $serial ]] && A=(adb -s "$serial")
+  [[ $("${A[@]}" get-state 2>/dev/null) == device ]] || die "no phone on adb (enable USB debugging and accept this computer)"
+  local dev chaos_name
+  dev=$("${A[@]}" shell getprop ro.product.device | tr -d '\r')
+  chaos_name=$("${A[@]}" shell getprop ro.chaos.name | tr -d '\r')
+  [[ -n $chaos_name ]] || die "the connected phone ($dev) is not running ChaOS"
+
+  if [[ $action == revert ]]; then
+    info "removing the pushed update of $pkg on $dev (back to the version in the OS image)"
+    "${A[@]}" uninstall "$pkg" || die "revert failed (is there a pushed update? ./chaos app push installs one)"
+    "${A[@]}" shell dumpsys package "$pkg" | grep -m1 -E 'codePath=' | sed 's/^ */now: /'
+    return
+  fi
+
+  [[ -n $apk ]] || apk=vendor/chaos/apps/$name/$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["apk"])' "$conf")
+  [[ -f $apk ]] || die "no APK: $apk"
+  local info new_pkg
+  info=$(python3 -I branding/apkinfo.py "$apk") || die "can't read $apk"
+  new_pkg=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["package"])' "$info")
+  [[ $new_pkg == "$pkg" ]] || die "$apk is $new_pkg, but $name is $pkg"
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(1 if d["debuggable"] or d["testOnly"] else 0)' "$info" \
+    || die "refusing a debuggable/testOnly APK for a privileged app; use a release build"
+
+  local bt; bt=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+  [[ -x $bt/apksigner && -x $bt/zipalign ]] || die "need Android build-tools (apksigner, zipalign); set ANDROID_HOME"
+
+  local tmp; tmp=$(mktemp -d "${TMPDIR:-/tmp}/chaos-push.XXXXXX"); chmod 700 "$tmp"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" RETURN
+  cp "$apk" "$tmp/in.apk"
+  if [[ $cert == platform ]]; then
+    [[ -f $KEYS_ENC ]] || die "no $KEYS_ENC: platform key unavailable"
+    get_passphrase
+    mkdir -m 700 "$tmp/keys"
+    ( umask 077
+      openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE -in "$KEYS_ENC" \
+        | tar xzf - -C "$tmp/keys" ) || die "could not decrypt the signing keys"
+    local kd=$tmp/keys/$dev; [[ -d $kd ]] || kd=$tmp/keys/./$dev
+    [[ -f $kd/platform.pk8 && -f $kd/platform.x509.pem ]] || die "no platform key for $dev in $KEYS_ENC"
+    info "signing $name with $dev's platform key"
+    "$bt/zipalign" -f -p 4 "$tmp/in.apk" "$tmp/aligned.apk" || die "zipalign failed"
+    "$bt/apksigner" sign --key "$kd/platform.pk8" --cert "$kd/platform.x509.pem" \
+        --out "$tmp/signed.apk" "$tmp/aligned.apk" || die "apksigner failed"
+    rm -rf "$tmp/keys"
+    "$bt/apksigner" verify "$tmp/signed.apk" || die "signature check failed"
+  else
+    info "$name is presigned: installing it with its own signature"
+    cp "$tmp/in.apk" "$tmp/signed.apk"
+  fi
+
+  info "installing on $dev as an update to the system app"
+  "${A[@]}" install -r "$tmp/signed.apk" \
+    || die "install failed (INSTALL_FAILED_UPDATE_INCOMPATIBLE = the phone's image was signed with other keys)"
+  "${A[@]}" shell dumpsys package "$pkg" | grep -m1 -E 'codePath=' | sed 's/^ */installed: /'
+  local missing
+  missing=$("${A[@]}" shell dumpsys package "$pkg" | grep -E 'permission\.[A-Z_]+: granted=false' | sed 's/^ *//; s/: granted=false.*//' | sort -u)
+  if [[ -n $missing ]]; then
+    echo "!! not granted (new privileged permissions need the OS image's allowlist: rebuild the OS):"
+    echo "$missing" | sed 's/^/!!   /'
+  fi
+  echo "note: this update in /data overrides the copy in the OS image until a newer versionCode ships"
+  echo "      in an OS update, or you run ./chaos app revert $name."
+}
+
 # ---------------------------------------------------------------- build
 upload_and_start() {
   info "uploading scaffold"
@@ -509,7 +595,9 @@ customize (takes effect on the next build/resume):
   bootanim [opts] boot animation: no args = text of OS name; --text T;
                   --video clip.mp4; --zip ready-made.zip
   wallpaper <img> set default wallpaper (--reset for stock)
-  app add <apk> [--cert platform|presigned] [--no-privileged] [--grant-runtime]
+  app add <apk> [--cert platform|presigned] [--no-privileged] [--grant-runtime] [--power-save-allowlist]
+  app push <Name> [--apk file.apk]   sign with the device's platform key and install over adb (no OS build)
+  app revert <Name>                  remove a pushed update (back to the OS image's version)
                   bake in an OEM app with system permissions
   app list | app rm <Name>
 install:
@@ -541,7 +629,7 @@ case $cmd in
   bootanim) cmd_bootanim "$@" ;;
   name)     cmd_name "$@" ;;
   wallpaper) python3 branding/wallpaper.py "$@" ;;
-  app)      python3 branding/apps.py "$@" ;;
+  app)      case ${1:-} in push|revert) cmd_app_push "$@" ;; *) python3 branding/apps.py "$@" ;; esac ;;
   show)     cmd_show ;;
   flasher)  exec python3 -I flasher/serve.py "$@" ;;
   sizes)    cmd_sizes ;;

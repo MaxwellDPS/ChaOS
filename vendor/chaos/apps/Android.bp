@@ -16,6 +16,14 @@ prebuilt_etc {
     product_specific: true,
 }
 
+prebuilt_etc {
+    name: "sysconfig-ChaOS_FlockYou",
+    src: "FlockYou/sysconfig.xml",
+    sub_dir: "sysconfig",
+    filename: "chaos-com.flockyou.xml",
+    product_specific: true,
+}
+
 android_app_import {
     name: "ChaOS_FlockYou",
     apk: "FlockYou/FlockYou.apk",
@@ -23,5 +31,5 @@ android_app_import {
     privileged: true,
     product_specific: true,
     dex_preopt: { enabled: false },
-    required: ["privapp-permissions-ChaOS_FlockYou", "default-permissions-ChaOS_FlockYou"],
+    required: ["privapp-permissions-ChaOS_FlockYou", "default-permissions-ChaOS_FlockYou", "sysconfig-ChaOS_FlockYou"],
 }
