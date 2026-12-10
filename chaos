@@ -39,7 +39,7 @@ load_config() {
 # config.env for the droplet: no deadman token, env overrides applied.
 write_remote_config() {
   local v
-  grep -vE '^(DO_SELF_DESTRUCT_TOKEN|CF_TUNNEL_TOKEN)=' config.env > "$STATE/config.remote.env"
+  grep -vE '^(DO_SELF_DESTRUCT_TOKEN|CF_TUNNEL_TOKEN|WASABI_[A-Z_]*KEY)=' config.env > "$STATE/config.remote.env"
   for v in $REMOTE_VARS; do printf '%s=%q\n' "$v" "${!v:-}" >> "$STATE/config.remote.env"; done
 }
 need_doctl() {
@@ -713,22 +713,63 @@ host_allow_me() {
 # Publish the newest release of each device: factory zip (web flasher + CLI install), full OTA
 # and Updater metadata at the site root, which is the layout GrapheneOS's Updater expects at
 # UPDATE_URL. Older builds are removed from the host.
+# Factory images go to the Wasabi bucket (public read on factory/*, CORS for the flasher);
+# the host keeps the page, releases.json, Updater metadata and OTA zips.
+wasabi() {
+  AWS_ACCESS_KEY_ID=$WASABI_ACCESS_KEY AWS_SECRET_ACCESS_KEY=$WASABI_SECRET_KEY \
+    AWS_DEFAULT_REGION=$WASABI_REGION aws --endpoint-url "https://s3.$WASABI_REGION.wasabisys.com" "$@"
+}
 host_sync() {
   host_load
   [[ -n ${HOST_IP:-} ]] || die "no host yet: ./chaos host up"
-  python3 flasher/serve.py --check-only --flat || die "flasher check failed; not publishing"
+  local base=
+  if [[ -n ${WASABI_BUCKET:-} ]]; then
+    [[ -n ${WASABI_ACCESS_KEY:-} && -n ${WASABI_SECRET_KEY:-} && -n ${WASABI_REGION:-} ]] \
+      || die "WASABI_BUCKET set but WASABI_REGION/ACCESS_KEY/SECRET_KEY missing in config.env"
+    command -v aws >/dev/null || die "aws CLI not installed: brew install awscli"
+    base="https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/factory/"
+  fi
+  python3 flasher/serve.py --check-only --flat ${base:+--base-url "$base"} || die "flasher check failed; not publishing"
   local stage files=() dev rel b
   stage=$(mktemp -d); trap 'rm -rf "${stage:-}"; trap - RETURN' RETURN
   cp -R flasher/index.html flasher/app.mjs flasher/vendor flasher/releases.json "$stage/"
+  local factory=()
   for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
     b=$(jq -r --arg d "$dev" '.devices[$d].build' flasher/releases.json)
     rel=$(ls -d releases/*/release-"$dev"-"$b" | head -1)
-    for f in "$rel/$dev-factory-$b.zip" "$rel/$dev-factory-$b.zip.sig" "$rel/$dev-ota_update-$b.zip" \
-             "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
+    for f in "$rel/$dev-factory-$b.zip" "$rel/$dev-factory-$b.zip.sig"; do
+      [[ -f $f ]] || continue
+      if [[ -n $base ]]; then factory+=("$f"); else files+=("$f"); fi
+    done
+    for f in "$rel/$dev-ota_update-$b.zip" "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
       [[ -f $f ]] && files+=("$f")
     done
     ls "$rel"/"$dev"-incremental-*-"$b".zip >/dev/null 2>&1 && files+=("$rel"/"$dev"-incremental-*-"$b".zip)
   done
+  if [[ -n $base ]]; then
+    # Upload first, so releases.json never points at a missing object; then prune old builds.
+    local have want
+    have=$(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix factory/ \
+             --query 'Contents[].[Key,Size]' --output text 2>/dev/null || true)
+    for f in "${factory[@]}"; do
+      if grep -qxF "factory/$(basename "$f")	$(stat -f %z "$f")" <<<"$have"; then
+        info "wasabi: $(basename "$f") already uploaded"
+      else
+        info "wasabi: uploading $(basename "$f") ($(( $(stat -f %z "$f") / 1000000 )) MB)"
+        wasabi s3 cp --only-show-errors "$f" "s3://$WASABI_BUCKET/factory/$(basename "$f")" || die "wasabi upload failed"
+      fi
+    done
+    want=$(for f in "${factory[@]}"; do echo "factory/$(basename "$f")"; done)
+    while read -r key _; do
+      [[ -n $key && $key != None ]] || continue
+      grep -qxF "$key" <<<"$want" || { info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
+    done <<<"$have"
+    for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
+      local url; url=$(jq -r --arg d "$dev" '.devices[$d].url' flasher/releases.json)
+      curl -sfI -H "Origin: https://${HOST_DOMAIN:-localhost}" "$url" | grep -qi '^access-control-allow-origin' \
+        || die "wasabi: $url is not publicly readable with CORS; not publishing releases.json"
+    done
+  fi
   # Order matters on a small disk: prune zips of older builds first, then upload the new zips,
   # and only then the Updater metadata + releases.json that point at them. (During the upload,
   # the old metadata points at deleted files, so updates/installs 404 until it finishes.)
@@ -736,8 +777,8 @@ host_sync() {
   keep=$(for f in "${files[@]}"; do basename "$f"; done | tr '\n' ' ')
   for f in "${files[@]}"; do [[ $f == *.zip || $f == *.zip.sig ]] && zips+=("$f") || meta+=("$f"); done
   hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing old \$z\"; rm -f -- \"\$z\";; esac; done"
-  info "uploading ${#zips[@]} release zips (unchanged files are skipped)"
-  hrsync -a --partial --progress "${zips[@]}" "root@$HOST_IP:/srv/chaos/www/"
+  info "uploading ${#zips[@]} release zips to the host (unchanged files are skipped)"
+  ((${#zips[@]})) && hrsync -a --partial --progress "${zips[@]}" "root@$HOST_IP:/srv/chaos/www/"
   hrsync -a "${meta[@]}" "$stage/" "root@$HOST_IP:/srv/chaos/www/"
   hsh "chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
   [[ -n $HOST_DOMAIN ]] && info "published: https://$HOST_DOMAIN/"

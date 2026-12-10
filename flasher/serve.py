@@ -114,6 +114,8 @@ def main():
     ap.add_argument("--flat", action="store_true",
                     help="releases.json URLs are bare file names (for the host, which serves "
                          "factory zips from the site root next to the OTA files)")
+    ap.add_argument("--base-url", default="",
+                    help="prefix for factory zip URLs, e.g. a public bucket (implies --flat)")
     a = ap.parse_args()
     global RELEASES
     if a.releases:
@@ -122,7 +124,7 @@ def main():
     devices, bad = {}, False
     for dev, r in sorted(find_releases().items()):
         fp, steps, problems = inspect(r["path"], dev)
-        url = r["path"].name if a.flat else "releases/" + r["path"].relative_to(RELEASES).as_posix()
+        url = a.base_url + r["path"].name if (a.flat or a.base_url) else "releases/" + r["path"].relative_to(RELEASES).as_posix()
         devices[dev] = {"build": r["build"], "url": url, "size": r["path"].stat().st_size,
                         "fingerprint": fp, "steps": steps}
         print(f"{dev}: build {r['build']}, {r['path'].stat().st_size / 1e9:.2f} GB, {steps} flash steps")
