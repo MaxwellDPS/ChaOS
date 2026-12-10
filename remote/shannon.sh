@@ -7,8 +7,12 @@
 #   1. relabels only /dev/umts_dm0 to chaos_shannon_diag_device (vendor file_contexts)
 #   2. gives every vendor modem service that had radio_device chr_file access identical
 #      access to the new type (generated from the device's own policy), so the modem keeps working
-#   3. lets platform_app (platform-signed apps, e.g. Flock-You) open/read it
-#   4. relaxes the node's DAC mode 0660 -> 0664 (system:system), leaving SELinux to decide
+#   3. lets platform_app (platform-signed apps, e.g. Flock-You) open/read/write it: an SDM
+#      client must write CONTROL_START + item selection before the modem streams anything
+#      (read-only opens just get EOF). No ioctl.
+#   4. relaxes the node's DAC mode 0660 -> 0666 (system:system), leaving SELinux to decide:
+#      apps run under their own uids, so only "other" bits reach them; policy still limits the
+#      node to the vendor modem services and the platform app domains
 # With SHANNON_DIAG=0 every change is reverted (adevtool output is cached between runs).
 #
 # Usage: shannon.sh <device> <tree> <0|1>
@@ -28,7 +32,7 @@ fi
 if [[ $ON != 1 ]]; then
   sed -i -E "s#^(${NODE}[[:space:]]+u:object_r:)chaos_shannon_diag_device(:s0)#\\1radio_device\\2#" "$V/file_contexts"
   rm -f "$TE"
-  [[ -f $UE ]] && sed -i -E "s#^(${NODE}[[:space:]]+)0664#\\10660#" "$UE"
+  [[ -f $UE ]] && sed -i -E "s#^(${NODE}[[:space:]]+)066[46]#\\10660#" "$UE"
   echo "shannon: disabled for $DEV (stock labels and permissions)"
   exit 0
 fi
@@ -62,20 +66,20 @@ while IFS= read -r d; do APP_DOMS+=("$d"); done < <(
     fi
   done < <(grep -E '^\(allow [a-z0-9_]+ radio_device_[0-9]+ \(chr_file \(' "$V/sepolicy_ext.cil")
   echo
-  echo "# Signals-analysis apps (platform-signed): read-only diagnostic stream."
+  echo "# Signals-analysis apps (platform-signed): start/stop an SDM session and read the stream."
   echo "# Android 17 runs platform apps targeting SDK < 37 as platform_app_36 (seapp_contexts),"
   echo "# and the 202604 mapping no longer folds it into platform_app, so grant each domain."
   for app_dom in "${APP_DOMS[@]}"; do
-    echo "allow $app_dom chaos_shannon_diag_device:chr_file { open read getattr };"
+    echo "allow $app_dom chaos_shannon_diag_device:chr_file { open read write getattr };"
   done
 } > "$TE"
 granted=$(grep -c '^allow ' "$TE")
 (( granted >= ${#APP_DOMS[@]} + 1 )) || { echo "shannon: no vendor modem services found to re-grant; refusing" >&2; exit 1; }
 
 if [[ -f $UE ]]; then
-  sed -i -E "s#^(${NODE}[[:space:]]+)0660#\\10664#" "$UE"
+  sed -i -E "s#^(${NODE}[[:space:]]+)066[04]#\\10666#" "$UE"
   grep -E "^${NODE}[[:space:]]" "$UE" | sed 's/^/shannon: ueventd: /'
 else
   echo "shannon: WARNING $UE not found; DAC mode left as is (apps may get EACCES)" >&2
 fi
-echo "shannon: enabled for $DEV ($((granted-${#APP_DOMS[@]})) vendor services re-granted; read-only for ${APP_DOMS[*]})"
+echo "shannon: enabled for $DEV ($((granted-${#APP_DOMS[@]})) vendor services re-granted; read-write for ${APP_DOMS[*]})"

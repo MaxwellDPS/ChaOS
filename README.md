@@ -57,11 +57,15 @@ For signals-analysis apps like Flock-You that read the Samsung Shannon modem's d
   `radio_device` with the modem's control nodes, and AOSP forbids system apps from opening that.
 - re-grants the new type to every vendor modem service that had access through `radio_device`,
   generated from the device's own policy so the modem keeps working
-- lets platform-signed apps (`platform_app`) open and read it, read-only
-- changes the node's mode from 0660 to 0664 so the app isn't stopped by Unix permissions
+- lets platform-signed apps (`platform_app`, `platform_app_36`) open, read and write it (no ioctl).
+  Write is needed: the modem only streams after the client writes an SDM start command and its
+  item selection.
+- changes the node's mode from 0660 to 0666 so the app isn't stopped by Unix permissions (apps run
+  under their own uids); SELinux still limits it to the vendor modem services and platform apps
 
 This weakens a deliberate AOSP boundary: any compromised platform-signed app could read raw modem
-diagnostics. `SHANNON_DIAG=0` reverts every change on the next build.
+diagnostics and send commands to the modem's diagnostic interface (start/stop logging, select
+items), which can also disturb another diagnostic client such as the vendor `dmd`. `SHANNON_DIAG=0` reverts every change on the next build.
 
 ## Iterating
 
