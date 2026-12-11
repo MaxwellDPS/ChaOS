@@ -44,6 +44,7 @@ DANGEROUS = {
     "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT",
     "android.permission.BLUETOOTH_ADVERTISE", "android.permission.NEARBY_WIFI_DEVICES",
     "android.permission.UWB_RANGING", "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_CELL_BROADCASTS",
 }
 
 
