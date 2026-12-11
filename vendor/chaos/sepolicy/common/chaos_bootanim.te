@@ -1,0 +1,6 @@
+# persist.chaos.bootanim: the boot animation chosen in Settings > Display (remote/bootanim_pick.sh).
+# Settings (system_app) and adb shell set it; bootanimation reads it.
+product_internal_prop(chaos_bootanim_prop)
+set_prop(system_app, chaos_bootanim_prop)
+set_prop(shell, chaos_bootanim_prop)
+get_prop(bootanim, chaos_bootanim_prop)

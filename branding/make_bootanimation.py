@@ -8,7 +8,8 @@ glitch (part1, loops until boot completes). --style particles keeps the older
 intro: coloured particles swirl in and lock into the word.
 
 Or pass --video to convert your own clip (needs ffmpeg). The first --intro
-seconds become part0 and the rest loops as part1.
+seconds become part0 and the rest loops as part1. Audio is never copied. For a
+clip that plays once and then holds its last frame, give --intro the clip length.
 
 Frames are phone-shaped (default 1344x2992, the Pixel 9 Pro XL panel, about 9:20)
 so the scanline reaches every edge. bootanimation never enlarges the canvas and
@@ -254,7 +255,7 @@ def from_video(video, size, fps, intro_s):
     return frames[:cut], frames[cut:]
 
 
-def write_zip(out, size, fps, intro, loop):
+def write_zip(out, size, fps, intro, loop, fmt="png"):
     out.parent.mkdir(parents=True, exist_ok=True)
     desc = f"{size[0]} {size[1]} {fps}\n"
     parts = []
@@ -269,8 +270,11 @@ def write_zip(out, size, fps, intro, loop):
         for name, frames in parts:
             for i, img in enumerate(frames):
                 buf = io.BytesIO()
-                img.save(buf, "PNG", optimize=True)
-                z.writestr(f"{name}/{i:05d}.png", buf.getvalue())
+                if fmt == "jpg":  # bootanimation decodes any image format; JPEG keeps video small
+                    img.save(buf, "JPEG", quality=82, optimize=True)
+                else:
+                    img.save(buf, "PNG", optimize=True)
+                z.writestr(f"{name}/{i:05d}.{fmt}", buf.getvalue())
     return desc
 
 
@@ -287,6 +291,8 @@ def main():
                     help="generated intro: cipher-decode scramble (default) or swirling particles")
     ap.add_argument("--seed", type=int, default=0xC4A05)
     ap.add_argument("--video", type=Path, help="convert this clip instead of generating")
+    ap.add_argument("--format", choices=["png", "jpg"], default="png",
+                    help="frame format; jpg suits --video (much smaller zip)")
     ap.add_argument("--zip", type=Path, help="use a ready-made bootanimation.zip (validated, copied as-is)")
     a = ap.parse_args()
     src_file = a.out.with_name("bootanimation.source")
@@ -311,7 +317,7 @@ def main():
         intro, loop = from_video(a.video, a.size, a.fps, a.intro)
     else:
         intro, loop = generate(a.text, a.size, a.fps, a.intro, a.loop, a.seed, a.style)
-    desc = write_zip(a.out, a.size, a.fps, intro, loop)
+    desc = write_zip(a.out, a.size, a.fps, intro, loop, a.format)
     src_file.write_text(f"video:{a.video.name}\n" if a.video else f"text:{a.text}\n")
     print(f"wrote {a.out} ({a.out.stat().st_size / 1e6:.1f} MB, {len(intro)}+{len(loop)} frames)")
     print("desc.txt:\n" + desc)

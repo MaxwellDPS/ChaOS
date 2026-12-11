@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS: Settings > Display > Boot animation (remote/bootanim_pick.sh). -->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="chaos_boot_animation_title" translatable="false">Boot animation</string>
+    <string-array name="chaos_boot_animation_entries" translatable="false">
+        <item>Decode</item>
+        <item>bootyOS</item>
+    </string-array>
+    <string-array name="chaos_boot_animation_values" translatable="false">
+        <item>decode</item>
+        <item>bootyos</item>
+    </string-array>
+</resources>

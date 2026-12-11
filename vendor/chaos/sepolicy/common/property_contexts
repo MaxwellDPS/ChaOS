@@ -1,1 +1,2 @@
 persist.chaos.dmd  u:object_r:chaos_dmd_prop:s0 exact enum 0 1
+persist.chaos.bootanim  u:object_r:chaos_bootanim_prop:s0 exact enum decode bootyos
