@@ -35,6 +35,8 @@ final class Payload {
 
     /** A verified, fresh alert. */
     static final class Alert {
+        byte[] wac;            // geofence block, null = whole cell
+        int geoWaitS = 255;
         String id;
         long issued;
         String cls;
@@ -48,6 +50,13 @@ final class Payload {
     static final class Result {
         final List<Alert> alerts = new ArrayList<>();
         final List<String> rejected = new ArrayList<>();
+        /** Same rejections as {id or null, reason}, for delivery acks. */
+        final List<String[]> rejections = new ArrayList<>();
+
+        void reject(String id, String reason) {
+            rejected.add(reason);
+            rejections.add(new String[] {id, reason});
+        }
     }
 
     private Payload() {}
@@ -83,25 +92,27 @@ final class Payload {
             if (root.has("alerts")) {
                 JSONArray a = root.getJSONArray("alerts");
                 for (int i = 0; i < a.length() && i < MAX_ENVELOPES; i++) envelopes.add(a.getJSONObject(i));
-                if (a.length() > MAX_ENVELOPES) r.rejected.add("feed: only first " + MAX_ENVELOPES + " envelopes read");
+                if (a.length() > MAX_ENVELOPES) r.reject(null, "feed: only first " + MAX_ENVELOPES + " envelopes read");
             } else {
                 envelopes.add(root);
             }
         } catch (JSONException e) {
-            r.rejected.add("feed: not JSON (" + e.getMessage() + ")");
+            r.reject(null, "feed: not JSON (" + e.getMessage() + ")");
             return r;
         }
         for (JSONObject env : envelopes) {
+            String[] id = {null};
             try {
-                r.alerts.add(verify(env, keys, nowSeconds));
+                r.alerts.add(verify(env, keys, nowSeconds, id));
             } catch (IllegalArgumentException | JSONException e) {
-                r.rejected.add(e.getMessage());
+                r.reject(id[0], e.getMessage());
             }
         }
         return r;
     }
 
-    static Alert verify(JSONObject item, FeedKeys keys, long now) throws JSONException {
+    /** idOut[0] is set as soon as the alert id is known, so rejections can be acked. */
+    static Alert verify(JSONObject item, FeedKeys keys, long now, String[] idOut) throws JSONException {
         JSONObject p;
         if (item.has("payload")) {
             byte[] payload = b64(item.getString("payload"), "payload");
@@ -117,6 +128,7 @@ final class Payload {
         }
         Alert a = new Alert();
         a.id = p.getString("id");
+        if (a.id.length() <= MAX_ID) idOut[0] = a.id;
         if (a.id.isEmpty() || a.id.length() > MAX_ID) throw new IllegalArgumentException("alert: bad id");
         a.issued = p.optLong("issued", now);
         if (p.has("issued")) {
@@ -137,6 +149,16 @@ final class Payload {
         if (!a.etwsPrimary && a.body.trim().isEmpty()) throw new IllegalArgumentException(a.id + ": empty body");
         if (a.body.length() > MAX_BODY) throw new IllegalArgumentException(a.id + ": body too long");
         a.slot = p.optInt("slot", 0);
+        JSONObject geo = p.optJSONObject("geo");
+        if (geo != null) {
+            if (a.etwsPrimary) throw new IllegalArgumentException(a.id + ": geo needs a text alert");
+            try {
+                a.wac = Wac.encode(geo);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(a.id + ": " + e.getMessage());
+            }
+            a.geoWaitS = Wac.maxWait(geo);
+        }
         return a;
     }
 

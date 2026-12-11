@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS WEA: read CellBroadcastService history to confirm an alert was displayed. -->
+<exceptions>
+    <exception package="com.chaos.wea">
+        <permission name="android.permission.READ_CELL_BROADCASTS" fixed="false"/>
+    </exception>
+</exceptions>

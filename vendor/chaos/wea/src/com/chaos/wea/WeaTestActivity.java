@@ -128,10 +128,21 @@ public class WeaTestActivity extends BaseSettingsActivity {
         private void doSend(Request r) {
             send.setEnabled(false);
             show("Sending…");
-            CbsInjector.send(getActivity(), r.slot, r.pdus(), (ok, msg) -> {
+            java.util.List<byte[]> pdus = r.pdus();
+            final int serial = r.lastSerial;
+            final long sentAt = System.currentTimeMillis();
+            final android.content.Context app = getActivity().getApplicationContext();
+            CbsInjector.send(app, r.slot, pdus, (ok, msg) -> {
+                if (ok) {
+                    // Confirm via CB history: accepted by CBS, then shown by the alert UI.
+                    DisplayWatcher.get(app).track(serial, r.messageId, sentAt, -1, stage ->
+                            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                                if (getActivity() != null) show("Confirmed: " + stage);
+                            }));
+                }
                 if (getActivity() == null) return;
                 send.setEnabled(true);
-                show((ok ? "" : "Failed: ") + msg);
+                show((ok ? "Delivered to cell broadcast service. " : "Failed: ") + msg);
             });
         }
 

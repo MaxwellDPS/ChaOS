@@ -49,6 +49,11 @@ final class CbPdu {
 
     /** UMTS-format PDU carrying {@code body}. 7-bit if every char fits the GSM alphabet, else UCS2. */
     static byte[] umts(int messageId, int serial, String body, boolean forceUcs2) {
+        return umts(messageId, serial, body, forceUcs2, null);
+    }
+
+    /** wac: optional Warning Area Coordinates block ({@link Wac}) appended after the pages. */
+    static byte[] umts(int messageId, int serial, String body, boolean forceUcs2, byte[] wac) {
         if (body == null) body = "";
         int[] septets = forceUcs2 ? null : Gsm7.encode(body);
         List<byte[]> pages = new ArrayList<>();
@@ -104,6 +109,7 @@ final class CbPdu {
             out.write(pages.get(p), 0, PAGE_OCTETS);
             out.write(lengths.get(p));
         }
+        if (wac != null) out.write(wac, 0, wac.length);
         return out.toByteArray();
     }
 

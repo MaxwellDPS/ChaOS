@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Delivery confirmation: read CellBroadcastService history (message_displayed).
+         Dangerous + hard-restricted: pre-granted by etc/default-permissions-chaos-wea.xml;
+         system apps are exempt from the restriction. -->
+    <uses-permission android:name="android.permission.READ_CELL_BROADCASTS" />
 
     <!-- Package visibility: the CellBroadcastService module lives in an APEX. -->
     <queries>

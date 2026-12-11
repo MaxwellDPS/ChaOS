@@ -55,6 +55,25 @@ No real certificate is needed: plain `http://`/`ws://` are allowed (`res/xml/net
 
 `tools/wea_feed.py alert --class extreme --body "Test"` prints an alert. `keygen` / `sign` handle signed builds.
 
+## Geofencing
+
+An alert can carry `"geo": {"circles":[{"lat","lon","radius_km"}], "polygons":[[[lat,lon],…]], "max_wait_s": 1-255}`. The app appends it to the PDU as Warning Area Coordinates (`Wac.java`, ATIS-0700041 / TS 23.041), so it's the phone's own CellBroadcastService that geofences, as with a real carrier alert: it gets a location fix and shows the alert only inside the area.
+
+- Limits: 10 shapes, 3-100 polygon points, radius 0.1-16383 km (1/64 km steps), coordinates about 5 m precision. `max_wait_s` is how long CBS waits for a fix; omit it for the device default.
+- CBS fails open: with no fix in time (or location off), the alert is shown anyway.
+- Not for ETWS primary (6-byte PDU, no room for coordinates).
+- Acks: an alert held back outside the area never reaches `broadcast`; after max wait + 2 min the phone acks `outside_area`.
+
+## Delivery confirmation ("chaos.ack" v1)
+
+Feed alerts are acknowledged per device, so the alert console can show which phone got and displayed what:
+
+- Identity: a random per-install UUID (`device_id` in prefs; no hardware ids) plus the phone's Device name, model, app version and build.
+- WS feeds: a `hello` text frame right after connect, then one `ack` frame per stage. HTTP polls send `X-Chaos-Device` / `X-Chaos-Device-Name` headers and POST `{"acks":[…]}` to the sibling `…/ack` URL (e.g. `http://h:8765/wea/ack`). Unsent acks (max 200) are kept and retried.
+- Stages: `received → delivered` (handed to CellBroadcastService) `→ broadcast` (CBS stored and dispatched it) `→ displayed` (the alert UI showed it). Terminal stages: `duplicate`, `ignored` (type_off), `outside_area` (geofenced), `rejected` (reason), `failed`; `rate_limited` is retried.
+- `broadcast`/`displayed` come from CBS's history (`content://cellbroadcasts/history`, matched on our random serial + channel; `message_displayed`). That needs `READ_CELL_BROADCASTS` (pre-granted via `etc/default-permissions-chaos-wea.xml`). Display can be deferred, e.g. during a call, so each send is watched for 30 min. Without the permission, acks stop at `delivered`.
+- Test alerts aren't acked to the server, but the Test page shows "Confirmed: broadcast/displayed" the same way.
+
 ## Battery
 
 - The process is persistent (`android:persistent`, system app). It starts after the owner unlocks and stays up, with no foreground notification.
@@ -67,6 +86,7 @@ No real certificate is needed: plain `http://`/`ws://` are allowed (`res/xml/net
 
 - `BIND_CELL_BROADCAST_SERVICE`: a signature permission, granted because the APK is platform-signed and on /product. It is **not** granted to a sideloaded copy (Android denies signature permissions to non-system platform-signed apps).
 - `INTERNET`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`: normal permissions.
+- `READ_CELL_BROADCASTS`: dangerous and hard-restricted. It's pre-granted by `/product/etc/default-permissions/default-permissions-com.chaos.wea.xml`; system apps are exempt from the restriction. It's only used to read CBS history for display confirmation.
 - Not privileged, so no privapp-permissions XML is needed.
 - SELinux: none needed. The app runs as `platform_app`. Binder to `network_stack` is covered by `binder_call(appdomain, appdomain)`, and `platform_app` is in `net_domain`.
 

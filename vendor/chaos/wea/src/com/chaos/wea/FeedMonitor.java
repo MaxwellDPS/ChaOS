@@ -115,6 +115,7 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
         cancelAlarm();
         stopWs();
         mode = Mode.OFF;
+        AckReporter.get(ctx).setFeedUrl("");
         if (!Prefs.isOwner(ctx)) return;
         if (!Prefs.feedEnabled(ctx)) {
             Prefs.status(ctx, "Off");
@@ -130,6 +131,7 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
             Prefs.status(ctx, url.isEmpty() ? "No feed URL set" : "Invalid feed URL");
             return;
         }
+        AckReporter.get(ctx).setFeedUrl(url);
         if (scheme.equals("https") || scheme.equals("http")) {
             mode = Mode.POLL;
             Prefs.status(ctx, "Polling every " + Prefs.pollMinutes(ctx) + " min");
@@ -156,6 +158,8 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
             c.setUseCaches(false);
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("User-Agent", "ChaOS-WEA/1");
+            c.setRequestProperty("X-Chaos-Device", Prefs.deviceId(ctx));
+            c.setRequestProperty("X-Chaos-Device-Name", ascii(Prefs.deviceName(ctx)));
             SharedPreferences sp = Prefs.get(ctx);
             String etag = u.equals(sp.getString(Prefs.ETAG_URL, null)) ? sp.getString(Prefs.ETAG, null) : null;
             if (etag != null) c.setRequestProperty("If-None-Match", etag);
@@ -177,7 +181,15 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
             Prefs.status(ctx, "Poll failed: " + e.getMessage());
         } finally {
             if (c != null) c.disconnect();
+            AckReporter.get(ctx).flush();
         }
+    }
+
+    /** HTTP header values must be ASCII; keep the name readable. */
+    private static String ascii(String s) {
+        StringBuilder b = new StringBuilder();
+        for (char ch : s.toCharArray()) b.append(ch >= 0x20 && ch < 0x7f ? ch : '?');
+        return b.toString();
     }
 
     private static String read(InputStream in) throws IOException {
@@ -215,6 +227,7 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
                 }
                 ws = c;
                 backoff = 5_000;
+                AckReporter.get(ctx).attach(c);
                 Prefs.status(ctx, "Connected");
                 Log.i(TAG, "ws connected");
                 c.readLoop(this::onWsMessage);
@@ -224,7 +237,10 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
                 Prefs.status(ctx, "Disconnected: " + e.getMessage() + "; retrying in "
                         + (backoff / 1000) + " s");
             } finally {
-                if (c != null) c.close();
+                if (c != null) {
+                    AckReporter.get(ctx).detach(c);
+                    c.close();
+                }
                 if (ws == c) ws = null;
             }
             if (gen != generation) return;

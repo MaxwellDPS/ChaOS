@@ -23,6 +23,8 @@ final class Prefs {
     static final String RECENT_SENDS = "recent_sends";   // JSON [epochMillis, ...]
     static final String ETAG = "etag";
     static final String ETAG_URL = "etag_url";
+    static final String DEVICE_ID = "device_id";         // random per install, for delivery acks
+    static final String ACK_PENDING = "ack_pending";     // JSON [ack, ...] not yet sent
 
     static SharedPreferences get(Context c) {
         return c.getSharedPreferences(c.getPackageName() + "_preferences", Context.MODE_PRIVATE);
@@ -64,6 +66,22 @@ final class Prefs {
 
     static String status(Context c) {
         return get(c).getString(STATUS, "Idle");
+    }
+
+    /** Random per-install id reported with delivery acks (no hardware identifiers). */
+    static synchronized String deviceId(Context c) {
+        String id = get(c).getString(DEVICE_ID, null);
+        if (id == null) {
+            id = java.util.UUID.randomUUID().toString();
+            get(c).edit().putString(DEVICE_ID, id).apply();
+        }
+        return id;
+    }
+
+    /** The phone's user-visible name (Settings > About phone > Device name), else the model. */
+    static String deviceName(Context c) {
+        String n = android.provider.Settings.Global.getString(c.getContentResolver(), "device_name");
+        return n == null || n.trim().isEmpty() ? android.os.Build.MODEL : n.trim();
     }
 
     /** Settings and the monitor are for the device owner only. */

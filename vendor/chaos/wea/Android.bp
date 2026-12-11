@@ -14,7 +14,7 @@ android_app {
     privileged: false,
     dex_preopt: { enabled: false },
     optimize: { enabled: false },
-    required: ["sysconfig-ChaOS_Wea"],
+    required: ["sysconfig-ChaOS_Wea", "default-permissions-ChaOS_Wea"],
 }
 
 prebuilt_etc {
@@ -22,5 +22,13 @@ prebuilt_etc {
     src: "etc/sysconfig-chaos-wea.xml",
     sub_dir: "sysconfig",
     filename: "chaos-wea.xml",
+    product_specific: true,
+}
+
+prebuilt_etc {
+    name: "default-permissions-ChaOS_Wea",
+    src: "etc/default-permissions-chaos-wea.xml",
+    sub_dir: "default-permissions",
+    filename: "default-permissions-com.chaos.wea.xml",
     product_specific: true,
 }

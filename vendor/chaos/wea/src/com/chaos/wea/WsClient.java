@@ -209,16 +209,33 @@ final class WsClient {
         }
     }
 
+    /** Send one text message (used for hello / delivery acks). */
+    void sendText(String text) throws IOException {
+        sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
+    }
+
     /** Client frames are always masked (RFC 6455 5.3). */
     private synchronized void sendFrame(int opcode, byte[] payload) throws IOException {
-        if (payload.length > 125) throw new IOException("control payload too long");
+        if (opcode >= 0x8 && payload.length > 125) throw new IOException("control payload too long");
+        if (payload.length > MAX_MESSAGE) throw new IOException("message too large");
         byte[] mask = new byte[4];
         RNG.nextBytes(mask);
-        byte[] f = new byte[2 + 4 + payload.length];
+        int n = payload.length;
+        int hdr = n < 126 ? 2 : (n < 65536 ? 4 : 10);
+        byte[] f = new byte[hdr + 4 + n];
         f[0] = (byte) (0x80 | opcode);
-        f[1] = (byte) (0x80 | payload.length);
-        System.arraycopy(mask, 0, f, 2, 4);
-        for (int i = 0; i < payload.length; i++) f[6 + i] = (byte) (payload[i] ^ mask[i & 3]);
+        if (n < 126) {
+            f[1] = (byte) (0x80 | n);
+        } else if (n < 65536) {
+            f[1] = (byte) (0x80 | 126);
+            f[2] = (byte) (n >> 8);
+            f[3] = (byte) n;
+        } else {
+            f[1] = (byte) (0x80 | 127);
+            for (int i = 0; i < 8; i++) f[2 + i] = (byte) (((long) n) >>> (56 - 8 * i));
+        }
+        System.arraycopy(mask, 0, f, hdr, 4);
+        for (int i = 0; i < n; i++) f[hdr + 4 + i] = (byte) (payload[i] ^ mask[i & 3]);
         out.write(f);
         out.flush();
     }
