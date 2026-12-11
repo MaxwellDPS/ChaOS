@@ -33,7 +33,8 @@ final class Prefs {
     }
 
     static String feedUrl(Context c) {
-        String u = get(c).getString(FEED_URL, "");
+        // Build-time default (WEA_FEED_URL via remote/wea.sh) until the user sets one.
+        String u = get(c).getString(FEED_URL, c.getString(R.string.default_feed_url));
         return u == null ? "" : u.trim();
     }
 

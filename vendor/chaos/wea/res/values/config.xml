@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- remote/wea.sh rewrites shell_trigger to true for WEA_SHELL=1 images. -->
+<!-- remote/wea.sh rewrites this (WEA_SHELL, WEA_FEED_URL). -->
 <resources>
     <bool name="shell_trigger">false</bool>
+    <!-- Default feed URL (WEA_FEED_URL). The monitor stays off until switched on. -->
+    <string name="default_feed_url" translatable="false"></string>
 </resources>

@@ -1,6 +1,6 @@
 # ChaOS WEA (`ChaOS_Wea`, `com.chaos.wea`)
 
-**System → ChaOS → WEA Alerts.** Lets you raise wireless emergency alerts (WEA/CMAS/ETWS) through the phone's real cell broadcast stack, either from a test menu or from a remote HTTP(S)/WS(S) feed. There's no launcher icon. Built only with `WEA=1` (see `remote/wea.sh`). It's a novelty/test feature, not a production alerting system.
+**System → ChaOS → WEA Alerts.** Lets you raise wireless emergency alerts (WEA/CMAS/ETWS) through the phone's real cell broadcast stack, either from a test menu or from a remote HTTP(S)/WS(S) feed. There's no launcher icon. Built only with `WEA=1` (see `remote/wea.sh`). `WEA_FEED_URL` presets the feed URL (dev builds: `ws://192.168.0.58:8765/wea/ws`, the alert-console server); "Monitor feed" still defaults off. It's a novelty/test feature, not a production alerting system.
 
 ## Settings
 
@@ -9,7 +9,7 @@ System
 └── ChaOS                         (hub, remote/quake_settings.sh: com.android.settings.chaos.ChaosSettingsFragment)
     └── WEA Alerts                (explicit MAIN intent to com.chaos.wea/.WeaSettingsActivity)
         ├── Monitor feed          switch, default OFF
-        ├── Feed URL              http(s)://… (polled JSON) or ws(s)://… (WebSocket)
+        ├── Feed URL              http(s)://… (polled JSON) or ws(s)://… (WebSocket); preset by WEA_FEED_URL
         ├── Poll interval         1/5/15/30 min (HTTP(S) only)
         ├── Alert types from feed submenu: one switch per type, all default OFF
         ├── Status / Signing keys / Payload format

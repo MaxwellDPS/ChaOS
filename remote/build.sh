@@ -147,7 +147,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
   bash "$SCAFFOLD/remote/bootanim_pick.sh" "$SRC"
   bash "$SCAFFOLD/remote/quake_settings.sh" "$SRC"
   bash "$SCAFFOLD/remote/wifimon.sh" "$SRC" "${WIFI_MONITOR:-0}" "${WIFI_MONITOR_SHELL:-0}"
-  bash "$SCAFFOLD/remote/wea.sh" "$SRC" "${WEA:-0}" "${WEA_SHELL:-0}" "${WEA_FEED_PUBKEY:-}"
+  bash "$SCAFFOLD/remote/wea.sh" "$SRC" "${WEA:-0}" "${WEA_SHELL:-0}" "${WEA_FEED_PUBKEY:-}" "${WEA_FEED_URL:-}"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
 

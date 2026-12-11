@@ -11,6 +11,7 @@
             android:key="feed_url"
             android:title="@string/feed_url"
             android:dialogMessage="@string/feed_url_hint"
+            android:defaultValue="@string/default_feed_url"
             android:inputType="textUri"
             android:singleLine="true" />
         <ListPreference
