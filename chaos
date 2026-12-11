@@ -641,7 +641,12 @@ cmd_watch() {
   load_config
   local url pub dev up have need=""
   url=${UPDATE_URL%/}/releases.json
-  pub=$(curl -fsS --retry 3 -m 30 "$url") || die "can't read $url"
+  # host sync keeps a copy in the bucket: Cloudflare may refuse datacenter IPs (GitHub runners).
+  pub=
+  if [[ -n ${WASABI_BUCKET:-} && -n ${WASABI_ACCESS_KEY:-} ]]; then
+    pub=$(wasabi s3 cp --only-show-errors "s3://$WASABI_BUCKET/ci/releases.json" - 2>/dev/null || true)
+  fi
+  [[ -n $pub ]] || pub=$(curl -fsS --retry 3 -m 30 "$url") || die "can't read $url"
   for dev in $DEVICES; do
     up=$(curl -fsS --retry 3 -m 30 "https://releases.grapheneos.org/$dev-stable" | awk '{print $1}')
     [[ $up =~ ^[0-9]{10}$ ]] || die "bad GrapheneOS stable release for $dev: '$up'"
@@ -1071,6 +1076,9 @@ host_sync() {
   hrsync -a "${meta[@]}" "$stage/" "root@$HOST_IP:/srv/chaos/www/"
   hsh "chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
   if [[ -n $base ]]; then
+    # For ./chaos watch on a GitHub runner (Cloudflare may refuse it the public copy).
+    wasabi s3 cp --only-show-errors flasher/releases.json "s3://$WASABI_BUCKET/ci/releases.json" \
+      || echo "warning: could not copy releases.json to the bucket" >&2
     # Now that the metadata points at the new builds: drop old redirects and old OTA objects.
     local list; list=" ${ota[*]-} "
     hsh "cd /srv/chaos/ota 2>/dev/null && for m in *; do [[ -e \$m ]] || continue; case '$list' in *\" \$m \"*) ;; *) rm -f -- \"\$m\";; esac; done"
