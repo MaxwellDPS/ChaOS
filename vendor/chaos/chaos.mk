@@ -37,6 +37,11 @@ PRODUCT_PRODUCT_PROPERTIES += \
 # ChaOS system properties (persist.chaos.dmd, see remote/dmd.sh) and their SELinux policy.
 PRODUCT_PRIVATE_SEPOLICY_DIRS += vendor/chaos/sepolicy/common
 
+# ChaOS WEA alerts (WEA=1; remote/wea.sh writes .enabled). System > ChaOS > WEA Alerts.
+ifneq ($(wildcard vendor/chaos/wea/.enabled),)
+PRODUCT_PACKAGES += ChaOS_Wea
+endif
+
 # Wi-Fi monitor-mode service (WIFI_MONITOR=1; remote/wifimon.sh writes .enabled). Pixel 9 family
 # only: their bcmdhd4390 firmware has monitor mode, Pixel 8's 4398 firmware does not.
 ifneq ($(wildcard vendor/chaos/wifimon/.enabled),)

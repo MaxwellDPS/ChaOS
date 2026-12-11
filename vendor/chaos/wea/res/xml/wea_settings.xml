@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    android:title="@string/wea_title">
+    <PreferenceCategory android:title="@string/feed_category">
+        <SwitchPreference
+            android:key="feed_enabled"
+            android:title="@string/feed_enabled"
+            android:summary="@string/feed_enabled_summary"
+            android:defaultValue="false" />
+        <EditTextPreference
+            android:key="feed_url"
+            android:title="@string/feed_url"
+            android:dialogMessage="@string/feed_url_hint"
+            android:inputType="textUri"
+            android:singleLine="true" />
+        <ListPreference
+            android:key="poll_minutes"
+            android:title="@string/poll_interval"
+            android:entries="@array/poll_entries"
+            android:entryValues="@array/poll_values"
+            android:defaultValue="5" />
+        <Preference
+            android:key="feed_types"
+            android:title="@string/feed_types"
+            android:summary="@string/feed_types_none">
+            <intent
+                android:targetPackage="com.chaos.wea"
+                android:targetClass="com.chaos.wea.WeaTypesActivity" />
+        </Preference>
+        <Preference
+            android:key="feed_status"
+            android:title="@string/feed_status"
+            android:selectable="false" />
+        <Preference
+            android:key="feed_key"
+            android:title="@string/feed_key"
+            android:selectable="false" />
+        <Preference
+            android:key="payload_format"
+            android:title="@string/payload_format"
+            android:summary="@string/payload_format_summary" />
+    </PreferenceCategory>
+    <PreferenceCategory android:title="@string/testing_category">
+        <Preference
+            android:key="test"
+            android:title="@string/test_title"
+            android:summary="@string/test_summary">
+            <intent
+                android:targetPackage="com.chaos.wea"
+                android:targetClass="com.chaos.wea.WeaTestActivity" />
+        </Preference>
+    </PreferenceCategory>
+</PreferenceScreen>

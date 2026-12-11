@@ -145,8 +145,9 @@ for tag in "${!TAG_DEVICES[@]}"; do
   bash "$SCAFFOLD/remote/radio_screenoff.sh" "$SRC"
   bash "$SCAFFOLD/remote/wifi_idle.sh" "$SRC"
   bash "$SCAFFOLD/remote/bootanim_pick.sh" "$SRC"
+  bash "$SCAFFOLD/remote/quake_settings.sh" "$SRC"
   bash "$SCAFFOLD/remote/wifimon.sh" "$SRC" "${WIFI_MONITOR:-0}" "${WIFI_MONITOR_SHELL:-0}"
-  bash "$SCAFFOLD/remote/cbtest.sh" "$SRC" "${CB_TEST:-0}" "${CB_TEST_SHELL:-0}"
+  bash "$SCAFFOLD/remote/wea.sh" "$SRC" "${WEA:-0}" "${WEA_SHELL:-0}" "${WEA_FEED_PUBKEY:-}"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
 
@@ -223,10 +224,10 @@ for tag in "${!TAG_DEVICES[@]}"; do
       [[ -n $found ]] || { echo "OEM app ChaOS_$name missing from the product image" >&2; exit 1; }
       echo "OEM app verified: $found"
     done
-    if [[ -f vendor/chaos/cbtest/.enabled ]]; then
-      found=$(find "$prod/app" "$prod/priv-app" -name 'ChaOS_CbTest*.apk' 2>/dev/null | head -1)
-      [[ -n $found ]] || { echo "CB test app ChaOS_CbTest missing from the product image" >&2; exit 1; }
-      echo "CB test app verified: $found"
+    if [[ -f vendor/chaos/wea/.enabled ]]; then
+      found=$(find "$prod/app" "$prod/priv-app" -name 'ChaOS_Wea*.apk' 2>/dev/null | head -1)
+      [[ -n $found ]] || { echo "ChaOS_Wea missing from the product image" >&2; exit 1; }
+      echo "WEA app verified: $found"
     fi
 
     phase "$dev: sign + release"

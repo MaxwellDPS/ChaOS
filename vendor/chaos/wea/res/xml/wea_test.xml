@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    android:title="@string/test_title">
+    <ListPreference
+        android:key="test_preset"
+        android:title="@string/test_preset"
+        android:persistent="false" />
+    <EditTextPreference
+        android:key="test_body"
+        android:title="@string/test_body"
+        android:persistent="false" />
+    <ListPreference
+        android:key="test_slot"
+        android:title="@string/test_slot"
+        android:persistent="false" />
+    <CheckBoxPreference
+        android:key="test_etws_primary"
+        android:title="@string/test_etws_primary"
+        android:summary="@string/test_etws_primary_summary"
+        android:persistent="false" />
+    <CheckBoxPreference
+        android:key="test_ucs2"
+        android:title="@string/test_ucs2"
+        android:persistent="false" />
+    <Preference
+        android:key="test_send"
+        android:title="@string/test_send"
+        android:summary="@string/test_send_summary" />
+    <Preference
+        android:key="test_result"
+        android:title="@string/test_result"
+        android:selectable="false" />
+</PreferenceScreen>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS: Settings > System > ChaOS -->
+<PreferenceScreen
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:key="chaos_settings_screen"
+    android:title="@string/chaos_settings_title">
+
+    <Preference
+        android:key="chaos_earthquake_alerts"
+        android:title="@string/chaos_quake_title"
+        android:icon="@drawable/ic_chaos_quake"
+        android:fragment="com.android.settings.chaos.ChaosQuakeSettingsFragment" />
+
+    <!-- com.chaos.wea (vendor/chaos/wea, WEA=1 images only). Hidden when not installed. -->
+    <Preference
+        android:key="chaos_wea_alerts"
+        android:title="@string/chaos_wea_title"
+        android:summary="@string/chaos_wea_summary"
+        android:icon="@drawable/ic_chaos_wea">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetPackage="com.chaos.wea"
+            android:targetClass="com.chaos.wea.WeaSettingsActivity" />
+    </Preference>
+</PreferenceScreen>

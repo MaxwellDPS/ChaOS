@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS: Settings > System > ChaOS > Earthquake Alerts -->
+<PreferenceScreen
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:key="chaos_quake_screen"
+    android:title="@string/chaos_quake_title">
+
+    <Preference
+        android:key="chaos_quake_feed"
+        android:title="@string/chaos_quake_feed_title"
+        android:fragment="com.android.settings.chaos.ChaosQuakeFeedFragment" />
+
+    <Preference
+        android:key="chaos_quake_take_action"
+        android:title="@string/chaos_quake_take_action_title"
+        android:fragment="com.android.settings.chaos.ChaosQuakeLevelFragment$TakeAction" />
+
+    <Preference
+        android:key="chaos_quake_be_aware"
+        android:title="@string/chaos_quake_be_aware_title"
+        android:fragment="com.android.settings.chaos.ChaosQuakeLevelFragment$BeAware" />
+
+    <Preference
+        android:key="chaos_quake_status"
+        android:title="@string/chaos_quake_status_title"
+        android:selectable="false" />
+
+    <Preference
+        android:key="chaos_quake_footer"
+        android:summary="@string/chaos_quake_footer"
+        android:selectable="false" />
+</PreferenceScreen>

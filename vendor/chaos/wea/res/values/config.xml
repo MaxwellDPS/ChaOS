@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- remote/wea.sh rewrites shell_trigger to true for WEA_SHELL=1 images. -->
+<resources>
+    <bool name="shell_trigger">false</bool>
+</resources>

@@ -166,6 +166,21 @@ Pixel 8 is left out: its stock firmware has no monitor mode.
 Test from a computer (test images built with `WIFI_MONITOR_SHELL=1` only): `adb exec-out chaos_wifimon_test -t 30 "START channels=2412,2437,2462
 dwell_ms=500" > cap.pcap`, then open cap.pcap in Wireshark. Daemon log: `adb logcat -s chaos_wifimon`.
 
+## WEA alerts (WEA=1)
+
+`vendor/chaos/wea` adds **System → ChaOS → WEA Alerts** (`ChaOS_Wea`, `com.chaos.wea`, no launcher
+icon). A **Test alerts** submenu raises WEA/CMAS/ETWS alerts through the phone's real cell broadcast
+stack, and an optional **feed monitor** polls an `https://` JSON URL or holds a `wss://` socket and
+raises alerts from it. The monitor is off by default, and so is every per-type feed switch.
+Novelty/test feature. Platform-signed system app: a sideloaded copy can't get
+`BIND_CELL_BROADCAST_SERVICE`, so it only works when built in.
+
+- `WEA=1` builds it in. `WEA_SHELL=1` also enables the adb trigger (test images).
+- `WEA_FEED_PUBKEY` (optional): pin feed signing keys (`vendor/chaos/wea/tools/wea_feed.py keygen`);
+  the feed then accepts only signed alerts.
+
+Payload format, battery behaviour, permissions: `vendor/chaos/wea/README.md`.
+
 ## Known limits (release 1)
 
 - Prebuilt apps (Vanadium, etc.) and the build fingerprint still say GrapheneOS.

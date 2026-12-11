@@ -33,3 +33,37 @@ android_app_import {
     dex_preopt: { enabled: false },
     required: ["privapp-permissions-ChaOS_FlockYou", "default-permissions-ChaOS_FlockYou", "sysconfig-ChaOS_FlockYou"],
 }
+
+prebuilt_etc {
+    name: "privapp-permissions-ChaOS_QuakeAlert",
+    src: "QuakeAlert/privapp-permissions.xml",
+    sub_dir: "permissions",
+    filename: "privapp-permissions-com.chaos.quakealert.xml",
+    product_specific: true,
+}
+
+prebuilt_etc {
+    name: "default-permissions-ChaOS_QuakeAlert",
+    src: "QuakeAlert/default-permissions.xml",
+    sub_dir: "default-permissions",
+    filename: "default-permissions-com.chaos.quakealert.xml",
+    product_specific: true,
+}
+
+prebuilt_etc {
+    name: "sysconfig-ChaOS_QuakeAlert",
+    src: "QuakeAlert/sysconfig.xml",
+    sub_dir: "sysconfig",
+    filename: "chaos-com.chaos.quakealert.xml",
+    product_specific: true,
+}
+
+android_app_import {
+    name: "ChaOS_QuakeAlert",
+    apk: "QuakeAlert/QuakeAlert.apk",
+    certificate: "platform",
+    privileged: true,
+    product_specific: true,
+    dex_preopt: { enabled: false },
+    required: ["privapp-permissions-ChaOS_QuakeAlert", "default-permissions-ChaOS_QuakeAlert", "sysconfig-ChaOS_QuakeAlert"],
+}

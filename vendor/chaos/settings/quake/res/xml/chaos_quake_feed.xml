@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS: Earthquake Alerts > Alert feed -->
+<PreferenceScreen
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:key="chaos_quake_feed_screen"
+    android:title="@string/chaos_quake_feed_title">
+
+    <SwitchPreferenceCompat
+        android:key="chaos_quake_enabled"
+        android:title="@string/chaos_quake_feed_remote_title"
+        android:summary="@string/chaos_quake_feed_remote_summary"
+        android:defaultValue="false"
+        android:persistent="false" />
+
+    <EditTextPreference
+        android:key="chaos_quake_url"
+        android:title="@string/chaos_quake_url_title"
+        android:dialogTitle="@string/chaos_quake_url_title"
+        android:dialogMessage="@string/chaos_quake_url_dialog"
+        android:persistent="false" />
+
+    <ListPreference
+        android:key="chaos_quake_poll_interval"
+        android:title="@string/chaos_quake_interval_title"
+        android:dialogTitle="@string/chaos_quake_interval_title"
+        android:entries="@array/chaos_quake_interval_entries"
+        android:entryValues="@array/chaos_quake_interval_values"
+        android:persistent="false" />
+
+    <ListPreference
+        android:key="chaos_quake_min_magnitude"
+        android:title="@string/chaos_quake_min_mag_title"
+        android:dialogTitle="@string/chaos_quake_min_mag_title"
+        android:entries="@array/chaos_quake_min_mag_entries"
+        android:entryValues="@array/chaos_quake_min_mag_values"
+        android:persistent="false" />
+
+    <EditTextPreference
+        android:key="chaos_quake_secret"
+        android:title="@string/chaos_quake_secret_title"
+        android:dialogTitle="@string/chaos_quake_secret_title"
+        android:dialogMessage="@string/chaos_quake_secret_dialog"
+        android:persistent="false" />
+
+    <Preference
+        android:key="chaos_quake_status"
+        android:title="@string/chaos_quake_status_title"
+        android:selectable="false" />
+</PreferenceScreen>

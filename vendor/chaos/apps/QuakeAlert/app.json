@@ -1,0 +1,29 @@
+{
+  "apk": "QuakeAlert.apk",
+  "package": "com.chaos.quakealert",
+  "version": "0.1",
+  "cert": "platform",
+  "privileged": true,
+  "grant_runtime": true,
+  "power_save_allowlist": true,
+  "permissions": [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.WAKE_LOCK",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.USE_EXACT_ALARM",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.ACCESS_NOTIFICATION_POLICY",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.WRITE_SECURE_SETTINGS",
+    "android.permission.START_ACTIVITIES_FROM_BACKGROUND",
+    "android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME"
+  ],
+  "abis": [],
+  "debuggable": false
+}

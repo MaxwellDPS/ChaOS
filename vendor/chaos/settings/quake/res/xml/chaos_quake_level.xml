@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS: Earthquake Alerts > Take Action alerts / Be Aware alerts (title from the parent entry) -->
+<PreferenceScreen
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:key="chaos_quake_level_screen">
+
+    <SwitchPreferenceCompat
+        android:key="chaos_quake_level_remote"
+        android:title="@string/chaos_quake_level_remote_title"
+        android:summary="@string/chaos_quake_level_remote_summary"
+        android:defaultValue="false"
+        android:persistent="false" />
+
+    <Preference
+        android:key="chaos_quake_level_test"
+        android:title="@string/chaos_quake_level_test_title" />
+
+    <Preference
+        android:key="chaos_quake_level_about"
+        android:selectable="false" />
+</PreferenceScreen>

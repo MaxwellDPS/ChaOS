@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChaOS</string>
+
+    <string name="wea_title">WEA Alerts</string>
+    <string name="owner_only">Only the device owner can change these settings.</string>
+
+    <string name="feed_category">Remote alert feed</string>
+    <string name="feed_enabled">Monitor feed</string>
+    <string name="feed_enabled_summary">Raise wireless emergency alerts from signed messages on the feed</string>
+    <string name="feed_url">Feed URL</string>
+    <string name="feed_url_hint">https://… (poll JSON) or wss://… (WebSocket)</string>
+    <string name="feed_url_unset">Not set</string>
+    <string name="poll_interval">Poll interval</string>
+    <string name="poll_interval_summary">HTTPS feeds only. In Doze, polls run less often.</string>
+    <string name="feed_types">Alert types from feed</string>
+    <string name="feed_types_none">None allowed. Feed alerts are ignored.</string>
+    <string name="feed_types_some">%1$d of %2$d allowed</string>
+    <string name="feed_types_header">Feed alerts are raised only for the types switched on here. Test alerts you send yourself are not affected.</string>
+    <string name="feed_type_summary">Channel %1$s</string>
+    <string name="feed_type_presidential_summary">Channel %1$s. Presidential alerts can\'t be muted or dismissed early.</string>
+    <string name="feed_status">Status</string>
+    <string name="feed_key">Signing keys</string>
+    <string name="feed_key_none">None pinned: unsigned alerts accepted</string>
+    <string name="payload_format">Payload format</string>
+    <string name="payload_format_summary">What the feed must send</string>
+
+    <string name="testing_category">Testing</string>
+    <string name="test_title">Test alerts</string>
+    <string name="test_summary">Send a test message through the phone\'s cell broadcast stack</string>
+
+    <string name="test_preset">Alert type</string>
+    <string name="test_body">Message</string>
+    <string name="test_slot">SIM slot</string>
+    <string name="test_etws_primary">ETWS primary notification</string>
+    <string name="test_etws_primary_summary">No text; the phone shows its own earthquake/tsunami wording</string>
+    <string name="test_ucs2">Force UCS2 encoding</string>
+    <string name="test_send">Send test alert</string>
+    <string name="test_send_summary">Raises a real alert on this phone only. Nothing is transmitted.</string>
+    <string name="test_confirm_title">Send test alert?</string>
+    <string name="test_confirm">%1$s on SIM slot %2$d. This phone will sound a full emergency alert, overriding Do Not Disturb.</string>
+    <string name="test_result">Last result</string>
+    <string name="send">Send</string>
+
+    <string name="payload_format_text">An HTTPS URL is polled and must return one alert or {"alerts":[alert, …]}. A WSS URL receives the same JSON, one per text message.\n\nAlert:\n{"id":"unique", "class":"extreme", "body":"text", "slot":0 (optional), "etws_primary":false (optional), "issued":&lt;unix s, optional&gt;, "expires":&lt;unix s, optional&gt;}\n\nclass: presidential, extreme, severe, amber, rmt, exercise, public_safety, state_local_test, etws_earthquake, etws_tsunami, etws_earthquake_tsunami, etws_test, etws_other.\n\nEach id fires once (remembered 24 h). Ignored: types not allowed under Alert types from feed, issued more than 10 min ago or 5 min ahead, expired, more than 6 alerts in 10 min.\n\nOptional signing: builds with WEA_FEED_PUBKEY only accept {"v":1, "payload":"&lt;base64url alert JSON&gt;", "sig":"&lt;base64url ECDSA P-256/SHA-256 DER&gt;"}.\n\nTool: vendor/chaos/wea/tools/wea_feed.py</string>
+</resources>

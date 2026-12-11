@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS WEA: System > ChaOS > WEA Alerts. No launcher icon. Built with WEA=1 (remote/wea.sh). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.chaos.wea">
+
+    <!-- signature: granted because the APK is platform-signed and on the product partition. -->
+    <uses-permission android:name="android.permission.BIND_CELL_BROADCAST_SERVICE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Package visibility: the CellBroadcastService module lives in an APEX. -->
+    <queries>
+        <intent>
+            <action android:name="android.telephony.CellBroadcastService" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".WeaApp"
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_chaos"
+        android:persistent="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:theme="@android:style/Theme.DeviceDefault.Settings">
+
+        <!-- Compatibility alias: forwards to WEA Alerts and finishes. No IA_SETTINGS tile; the
+             System > ChaOS hub (remote/quake_settings.sh) owns the single "ChaOS" entry. -->
+        <activity
+            android:name=".ChaosSettingsActivity"
+            android:label="@string/wea_title"
+            android:exported="true"
+            android:permission="android.permission.WRITE_SECURE_SETTINGS"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- WEA Alerts. The System > ChaOS hub launches this by explicit intent (action MAIN,
+             com.chaos.wea/com.chaos.wea.WeaSettingsActivity) and hides its row if it doesn't
+             resolve. WRITE_SECURE_SETTINGS: Settings holds it, third-party apps can't. -->
+        <activity android:name=".WeaSettingsActivity" android:label="@string/wea_title"
+            android:exported="true"
+            android:permission="android.permission.WRITE_SECURE_SETTINGS" />
+        <activity android:name=".WeaTypesActivity" android:label="@string/feed_types"
+            android:exported="false" />
+        <activity android:name=".WeaTestActivity" android:label="@string/test_title"
+            android:exported="false" />
+
+        <receiver android:name=".AlarmReceiver" android:exported="false" />
+
+        <!-- adb trigger, enabled only in WEA_SHELL=1 images (remote/wea.sh flips
+             shell_trigger). DUMP: shell has it; other apps only via `pm grant` from adb. -->
+        <receiver
+            android:name=".ShellReceiver"
+            android:enabled="@bool/shell_trigger"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.chaos.wea.SEND" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

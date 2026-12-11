@@ -1,0 +1,26 @@
+// ChaOS WEA (WEA=1): System > ChaOS > WEA Alerts. See README.md in this directory.
+//
+// Platform-signed system app: holds BIND_CELL_BROADCAST_SERVICE (signature) to hand 3GPP CB
+// PDUs to the CellBroadcastService module, and is a system app so Settings shows its
+// IA_SETTINGS tile. Public SDK only: the ICellBroadcastService call is a raw binder transaction.
+android_app {
+    name: "ChaOS_Wea",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    sdk_version: "current",
+    certificate: "platform",
+    product_specific: true,
+    privileged: false,
+    dex_preopt: { enabled: false },
+    optimize: { enabled: false },
+    required: ["sysconfig-ChaOS_Wea"],
+}
+
+prebuilt_etc {
+    name: "sysconfig-ChaOS_Wea",
+    src: "etc/sysconfig-chaos-wea.xml",
+    sub_dir: "sysconfig",
+    filename: "chaos-wea.xml",
+    product_specific: true,
+}

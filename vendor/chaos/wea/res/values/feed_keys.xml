@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Feed signing public keys (base64 X.509 SubjectPublicKeyInfo, EC P-256).
+     remote/wea.sh rewrites this from WEA_FEED_PUBKEY. Empty: the remote feed is unusable. -->
+<resources>
+    <string-array name="feed_public_keys" translatable="false">
+    </string-array>
+</resources>

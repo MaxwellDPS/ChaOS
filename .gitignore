@@ -13,3 +13,5 @@ vendor/chaos/apps/*/*.apk
 flasher/releases.json
 # Debug/test images (userdebug, WIFI_MONITOR_SHELL): never published, never committed
 debug-releases/
+# Build-time switches written by remote/*.sh
+vendor/chaos/*/.enabled

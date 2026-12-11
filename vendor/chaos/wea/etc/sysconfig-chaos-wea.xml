@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS WEA: Doze/App Standby exemption so the feed monitor's network access and
+     while-idle alarms keep working. The monitor itself is off until enabled in Settings. -->
+<config>
+    <allow-in-power-save package="com.chaos.wea" />
+</config>

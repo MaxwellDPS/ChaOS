@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ChaOS: Settings > System > ChaOS > Earthquake Alerts. English only. -->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="chaos_settings_category" translatable="false">ChaOS</string>
+    <string name="chaos_settings_title" translatable="false">ChaOS</string>
+    <string name="chaos_settings_summary" translatable="false">Emergency alerts</string>
+    <string name="chaos_wea_title" translatable="false">WEA Alerts</string>
+    <string name="chaos_wea_summary" translatable="false">Wireless emergency alerts from your feed</string>
+
+    <string name="chaos_quake_title" translatable="false">Earthquake Alerts</string>
+    <string name="chaos_quake_summary_off" translatable="false">Remote feed off</string>
+    <string name="chaos_quake_summary_on" translatable="false">On</string>
+    <string name="chaos_quake_not_installed" translatable="false">Earthquake alert app not installed</string>
+
+    <string name="chaos_quake_feed_title" translatable="false">Alert feed</string>
+    <string name="chaos_quake_take_action_title" translatable="false">Take Action alerts</string>
+    <string name="chaos_quake_be_aware_title" translatable="false">Be Aware alerts</string>
+    <string name="chaos_quake_remote_on" translatable="false">Remote feed on</string>
+    <string name="chaos_quake_remote_off" translatable="false">Remote feed off</string>
+    <string name="chaos_quake_feed_summary_ws" translatable="false">WebSocket · <xliff:g id="host">%1$s</xliff:g></string>
+    <string name="chaos_quake_feed_summary_http" translatable="false">Polling · <xliff:g id="host">%1$s</xliff:g></string>
+    <string name="chaos_quake_status_title" translatable="false">Status</string>
+    <string name="chaos_quake_status_unknown" translatable="false">Not running</string>
+    <string name="chaos_quake_footer" translatable="false">Alerts come only from the feed you set. Each submenu has its own remote-feed switch, and all are off by default. Distance to the epicenter is worked out on this phone; your location is never sent.</string>
+
+    <string name="chaos_quake_feed_remote_title" translatable="false">Use remote alert feed</string>
+    <string name="chaos_quake_feed_remote_summary" translatable="false">Connect to the feed below and watch for earthquake alerts</string>
+    <string name="chaos_quake_url_title" translatable="false">Alert feed URL</string>
+    <string name="chaos_quake_url_dialog" translatable="false">wss:// or ws:// for a WebSocket push feed (real-time, recommended), https:// or http:// for a JSON feed that is polled.</string>
+    <string name="chaos_quake_url_unset" translatable="false">Not set</string>
+    <string name="chaos_quake_url_invalid" translatable="false">Use a URL starting with https://, http://, wss:// or ws://</string>
+    <string name="chaos_quake_interval_title" translatable="false">Poll interval</string>
+    <string name="chaos_quake_interval_summary" translatable="false">Every <xliff:g id="seconds">%1$d</xliff:g> s (Android polls less often while the phone sleeps)</string>
+    <string name="chaos_quake_interval_ws" translatable="false">Not used with a WebSocket feed</string>
+    <string name="chaos_quake_min_mag_title" translatable="false">Minimum magnitude</string>
+    <string name="chaos_quake_min_mag_summary" translatable="false">Alert for M<xliff:g id="mag">%1$s</xliff:g> and above</string>
+    <string name="chaos_quake_secret_title" translatable="false">Shared secret</string>
+    <string name="chaos_quake_secret_dialog" translatable="false">If set, only feed messages signed with HMAC-SHA256 using this secret are accepted. Leave empty to clear.</string>
+    <string name="chaos_quake_secret_set" translatable="false">Set (unsigned messages are rejected)</string>
+    <string name="chaos_quake_secret_unset" translatable="false">Not set (any message from the feed is accepted)</string>
+
+    <string name="chaos_quake_level_remote_title" translatable="false">Alerts from remote feed</string>
+    <string name="chaos_quake_level_remote_summary" translatable="false">Let the alert feed trigger this kind of alert</string>
+    <string name="chaos_quake_level_test_title" translatable="false">Test alert</string>
+    <string name="chaos_quake_take_action_about" translatable="false">For strong shaking: a full-screen Drop, Cover, Hold alert that turns the screen on, shows over the lock screen and plays a loud alert sound at maximum volume.</string>
+    <string name="chaos_quake_take_action_test_summary" translatable="false">Shows the demo alert (M6.1). It plays loudly.</string>
+    <string name="chaos_quake_be_aware_about" translatable="false">For light shaking: an “Earthquake nearby” notification with its own sound. It doesn’t change your volume or take over the screen.</string>
+    <string name="chaos_quake_be_aware_test_summary" translatable="false">Posts a test “Earthquake nearby” notification.</string>
+
+    <string-array name="chaos_quake_interval_entries" translatable="false">
+        <item>5 seconds</item>
+        <item>10 seconds</item>
+        <item>30 seconds</item>
+        <item>1 minute</item>
+        <item>5 minutes</item>
+    </string-array>
+    <string-array name="chaos_quake_interval_values" translatable="false">
+        <item>5</item>
+        <item>10</item>
+        <item>30</item>
+        <item>60</item>
+        <item>300</item>
+    </string-array>
+    <string-array name="chaos_quake_min_mag_entries" translatable="false">
+        <item>M3.0</item>
+        <item>M3.5</item>
+        <item>M4.0</item>
+        <item>M4.5</item>
+        <item>M5.0</item>
+        <item>M5.5</item>
+    </string-array>
+    <string-array name="chaos_quake_min_mag_values" translatable="false">
+        <item>3.0</item>
+        <item>3.5</item>
+        <item>4.0</item>
+        <item>4.5</item>
+        <item>5.0</item>
+        <item>5.5</item>
+    </string-array>
+</resources>
