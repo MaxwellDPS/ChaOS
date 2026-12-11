@@ -11,3 +11,5 @@ __pycache__/
 # OEM APKs are large binaries (GitHub caps files at 100 MB); app.json is tracked
 vendor/chaos/apps/*/*.apk
 flasher/releases.json
+# Debug/test images (userdebug, WIFI_MONITOR_SHELL): never published, never committed
+debug-releases/
