@@ -5,7 +5,8 @@
 # Layout:
 #   /build/chaos     scaffold uploaded from your machine (remote/, vendor/, config.env)
 #   /build/keys      signing keys, one dir per device (uploaded, or generated here)
-#   /build/src       GrapheneOS tree
+#   /build/src       GrapheneOS tree (on the device's cache volume when CACHE_VOLUME is set:
+#                    tree + out/ survive the droplet, so the next build is incremental)
 #   /build/releases  finished releases, pulled back by ./chaos
 #   /build/STATUS    current phase; /build/DONE or /build/FAILED at the end
 set -euo pipefail
@@ -30,13 +31,41 @@ on_exit() {
 }
 trap on_exit EXIT
 
+mount_cache_volume() {
+  local vol=$CACHE_VOLUME disk i m
+  disk=/dev/disk/by-id/scsi-0DO_Volume_$vol
+  for i in $(seq 60); do [[ -e $disk ]] && break; sleep 2; done
+  [[ -e $disk ]] || { echo "cache volume $vol is not attached ($disk missing)" >&2; exit 1; }
+  if mountpoint -q "$SRC"; then echo "cache volume already mounted on $SRC"; return; fi
+  # DigitalOcean auto-mounts formatted volumes under /mnt; move it to $SRC.
+  for m in $(findmnt -rn -S "$(readlink -f "$disk")" -o TARGET); do umount "$m"; done
+  if [[ -d $SRC && -n $(ls -A "$SRC" 2>/dev/null) ]]; then mv "$SRC" "$SRC.image"; fi
+  mkdir -p "$SRC"
+  mount -o noatime,discard "$disk" "$SRC"
+  if [[ ! -d $SRC/.repo && -d $SRC.image/.repo ]]; then
+    echo "first use of cache volume $vol: copying the snapshot's source objects onto it"
+    cp -a "$SRC.image/." "$SRC/"
+  fi
+  rm -rf "$SRC.image"
+  echo "cache volume $vol on $SRC: $(df -h --output=size,used,avail "$SRC" | tail -1)"
+  [[ -f $SRC/out/.chaos_dev ]] && echo "cached build output for: $(cat "$SRC/out/.chaos_dev")"
+  return 0
+}
+
 if [[ $EUID -eq 0 ]]; then
   phase "host setup"
+  [[ -n ${CACHE_VOLUME:-} ]] && mount_cache_volume
   bash "$SCAFFOLD/remote/setup-host.sh"
   # adevtool refuses to run as root, and AOSP builds shouldn't anyway.
   id builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
-  echo "chown /build to builder (can take a few minutes on a synced tree)"
-  chown -R builder:builder $B
+  if [[ -n ${CACHE_VOLUME:-} && $(stat -c %U "$SRC") == builder ]]; then
+    # A cached tree is already the builder's: skip the slow walk over millions of files.
+    chown builder:builder $B; for d in $B/*; do [[ $d == "$SRC" ]] || chown -R builder:builder "$d"; done
+    chown -R builder:builder "$SRC/out/.chaos_dev" 2>/dev/null || true
+  else
+    echo "chown /build to builder (can take a few minutes on a synced tree)"
+    chown -R builder:builder $B
+  fi
   exec runuser -u builder -- bash "$0" "$@"
 fi
 # --- from here on: unprivileged builder user ---
@@ -44,8 +73,8 @@ git config --global user.name "ChaOS Builder"
 git config --global user.email "builder@chaos.invalid"
 git config --global color.ui false
 
-disk_gb=$(df -BG --output=size $B | tail -1 | tr -dc 0-9)
-echo "disk on $B: ${disk_gb} GiB total, $(df -BG --output=avail $B | tail -1 | tr -dc 0-9) GiB free"
+disk_gb=$(df -BG --output=size "$SRC" | tail -1 | tr -dc 0-9)
+echo "disk for $SRC: ${disk_gb} GiB total, $(df -BG --output=avail "$SRC" | tail -1 | tr -dc 0-9) GiB free"
 if (( disk_gb < MIN_DISK_GB )); then
   echo "need a ${MIN_DISK_GB} GiB disk (source ~160 + build output), have ${disk_gb}. Pick a bigger DO_SIZE." >&2
   exit 1
@@ -202,6 +231,11 @@ for tag in "${!TAG_DEVICES[@]}"; do
     mkdir -p "$OUT_REL/$BUILD_NUMBER"
     cp -a "$rel" "$OUT_REL/$BUILD_NUMBER/"
     cp -a releases/$BUILD_NUMBER/*-{stable,beta,testing} "$OUT_REL/$BUILD_NUMBER/" 2>/dev/null || true
+    # Summary of the factory zip for the flasher, so ./chaos can publish it without downloading it.
+    for fz in "$OUT_REL/$BUILD_NUMBER/release-$dev-$BUILD_NUMBER/$dev-factory-$BUILD_NUMBER.zip"; do
+      [[ -f $fz ]] && python3 "$SCAFFOLD/flasher/serve.py" --inspect "$fz" > "$fz.json"
+    done
+    rm -rf "releases/$BUILD_NUMBER"   # copied to $OUT_REL; keep the (cached) tree small
     echo "$dev done: $(du -sh "$OUT_REL/$BUILD_NUMBER/release-$dev-$BUILD_NUMBER" | cut -f1)"
 
     if [[ ${INCREMENTAL:-0} == 1 && $(wc -w <<<"$DEVICES") -eq 1 ]]; then

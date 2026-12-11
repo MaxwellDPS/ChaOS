@@ -3,6 +3,8 @@
 
 Finds the newest factory image per device under releases/, checks every partition in it
 is one the (patched) fastboot.js flashes, writes releases.json, and serves:
+(When a build droplet uploaded the factory zip straight to Wasabi, releases/ holds only the
+droplet's summary of it, <zip>.json, written with --inspect; that summary is used instead.)
   /                -> flasher/
   /releases/...    -> releases/   (factory zips)
 """
@@ -73,9 +75,18 @@ def inspect(zip_path, device):
     return fingerprint, steps, problems
 
 
+def summary(zip_path, device):
+    """What releases.json needs about a factory zip: from the zip, or from its .json summary."""
+    if zip_path.exists():
+        fp, steps, problems = inspect(zip_path, device)
+        return {"size": zip_path.stat().st_size, "fingerprint": fp, "steps": steps, "problems": problems}
+    return json.loads(zip_path.with_name(zip_path.name + ".json").read_text())
+
+
 def find_releases():
     found = {}
-    for z in RELEASES.glob("*/release-*/*-factory-*.zip"):
+    for z in list(RELEASES.glob("*/release-*/*-factory-*.zip")) + \
+             [j.with_suffix("") for j in RELEASES.glob("*/release-*/*-factory-*.zip.json")]:
         m = re.match(r"(?P<dev>[a-z0-9]+)-factory-(?P<build>\d+)\.zip$", z.name)
         if not m:
             continue
@@ -114,20 +125,32 @@ def main():
     ap.add_argument("--flat", action="store_true",
                     help="releases.json URLs are bare file names (for the host, which serves "
                          "factory zips from the site root next to the OTA files)")
+    ap.add_argument("--inspect", type=Path, metavar="FACTORY_ZIP",
+                    help="print the summary of one factory zip as JSON and exit (the build droplet "
+                         "stores it as <zip>.json next to the zip)")
     ap.add_argument("--base-url", default="",
                     help="prefix for factory zip URLs, e.g. a public bucket (implies --flat)")
     a = ap.parse_args()
+    if a.inspect:
+        dev = re.match(r"([a-z0-9]+)-factory-", a.inspect.name)
+        print(json.dumps(summary(a.inspect, dev[1] if dev else "")))
+        return
     global RELEASES
     if a.releases:
         RELEASES = a.releases.resolve()
 
     devices, bad = {}, False
     for dev, r in sorted(find_releases().items()):
-        fp, steps, problems = inspect(r["path"], dev)
+        info = summary(r["path"], dev)
+        fp, steps, problems, size = info["fingerprint"], info["steps"], info["problems"], info["size"]
+        if not r["path"].exists() and not a.base_url:
+            bad = True
+            problems = problems + ["factory zip is only in the bucket (uploaded by the droplet); "
+                                   "serve with --base-url, or run ./chaos host sync"]
         url = a.base_url + r["path"].name if (a.flat or a.base_url) else "releases/" + r["path"].relative_to(RELEASES).as_posix()
-        devices[dev] = {"build": r["build"], "url": url, "size": r["path"].stat().st_size,
+        devices[dev] = {"build": r["build"], "url": url, "size": size,
                         "fingerprint": fp, "steps": steps}
-        print(f"{dev}: build {r['build']}, {r['path'].stat().st_size / 1e9:.2f} GB, {steps} flash steps")
+        print(f"{dev}: build {r['build']}, {size / 1e9:.2f} GB, {steps} flash steps")
         print(f"  verified boot key: {fp}")
         for p in problems:
             bad = True

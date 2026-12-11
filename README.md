@@ -76,6 +76,15 @@ DEVICES=caiman INCREMENTAL=1 ./chaos resume   # one device, recompile only what 
 ./chaos teardown                              # stop billing
 ```
 
+## Faster builds
+
+| Setting | Effect |
+|---|---|
+| `PARALLEL=1` (default) | With several `DEVICES`, `./chaos build` starts one droplet per device at once (logs in `logs/run-<device>-*.log`), each fetches and deletes itself, then one `./chaos host sync` publishes them all. About 3–4 h for all four instead of 6–7 h. `PARALLEL=0`: one droplet, devices in turn. |
+| `DO_SIZES="c-48 c2-48vcpu-96gb c-32"` | Sizes tried in order when DigitalOcean has no capacity for the first. 48 vCPU compiles about a third faster than 32. |
+| `CACHE_DEVICES=komodo`, `CACHE_GB=600` | That device gets a volume `chaos-cache-<device>` (~$0.10/GB-month, kept between builds) holding the tree and `out/`. Its next build syncs only what changed and recompiles only what changed. `./chaos cache` lists volumes; `./chaos cache rm <device>` deletes one (the next build is then a full one). |
+| `DIRECT_UPLOAD=1` (with `WASABI_BUCKET`) | The droplet uploads factory zips to `factory/` and OTA zips to the private `builds/<build>/` itself, through one-off presigned URLs made here (it never gets the Wasabi keys). Only metadata and each factory zip's summary (`<zip>.json`, for the flasher) download here; `./chaos host sync` has the host fetch OTA zips from the bucket. |
+
 ## How it works
 
 | Where | What |
@@ -105,7 +114,8 @@ Guards:
    sleeps. This token is copied to the droplet. Never use a full-access token here.
 3. `./chaos status` shows uptime and cost so far. `./chaos nuke` deletes every `chaos-build` droplet
    and key.
-4. Nothing persists between builds (no snapshots or volumes), so there are no idle storage charges.
+4. Nothing persists between builds except the build cache volumes of `CACHE_DEVICES` (see Faster
+   builds), which cost ~$0.10/GB-month while they exist. `./chaos status` lists them.
 
 New DO accounts often have a droplet limit too low for 32 vCPU sizes. Ask support to raise it first.
 

@@ -17,8 +17,8 @@ info() { echo "==> $*"; }
 
 # Settings that can be overridden per run from the environment, e.g.
 #   DEVICES=caiman INCREMENTAL=1 ./chaos resume
-OVERRIDABLE="SHANNON_DIAG DMD BUILD_VARIANT WIFI_MONITOR WIFI_MONITOR_SHELL DEVICES GOS_TAG UPDATE_URL OS_NAME INCREMENTAL FORCE_SYNC KEEP_AFTER_BUILD KEEP_ON_FAIL MAX_HOURS DO_SIZE DO_REGION USE_SRC_SNAPSHOT"
-REMOTE_VARS="SHANNON_DIAG DMD BUILD_VARIANT WIFI_MONITOR WIFI_MONITOR_SHELL DEVICES GOS_TAG UPDATE_URL OS_NAME INCREMENTAL FORCE_SYNC"
+OVERRIDABLE="SHANNON_DIAG DMD BUILD_VARIANT WIFI_MONITOR WIFI_MONITOR_SHELL DEVICES GOS_TAG UPDATE_URL OS_NAME INCREMENTAL FORCE_SYNC KEEP_AFTER_BUILD KEEP_ON_FAIL MAX_HOURS DO_SIZE DO_SIZES DO_REGION USE_SRC_SNAPSHOT CACHE_DEVICES CACHE_GB PARALLEL DIRECT_UPLOAD"
+REMOTE_VARS="SHANNON_DIAG DMD BUILD_VARIANT WIFI_MONITOR WIFI_MONITOR_SHELL DEVICES GOS_TAG UPDATE_URL OS_NAME INCREMENTAL FORCE_SYNC CACHE_VOLUME"
 load_config() {
   [[ -f config.env ]] || die "no config.env. Run ./chaos init"
   local v saved
@@ -172,15 +172,55 @@ save_new_keys() {
   echo "!! ChaOS phone needs a wipe + reflash to take another update."
 }
 
+direct_upload_enabled() {
+  [[ ${DIRECT_UPLOAD:-1} == 1 && -n ${WASABI_BUCKET:-} && -n ${WASABI_REGION:-} \
+     && -n ${WASABI_ACCESS_KEY:-} && -n ${WASABI_SECRET_KEY:-} ]]
+}
+
+# The droplet uploads its factory zips (+ .sig) to s3://bucket/factory/ and OTA zips to the
+# private s3://bucket/builds/<build>/, each through a one-off presigned PUT URL made here, so
+# the droplet never holds Wasabi credentials and the zips never pass through this machine.
+upload_from_droplet() {
+  local list lines line f size name key url have
+  list=$(rsh 'cd /build/releases && find . -type f \( -name "*-factory-*.zip" -o -name "*-factory-*.zip.sig" -o -name "*-ota_update-*.zip" \) -printf "%P\t%s\n"') || return 1
+  [[ -n $list ]] || { echo "no release zips on the droplet" >&2; return 1; }
+  lines=(); while IFS= read -r line; do lines+=("$line"); done <<<"$list"   # (bash 3.2: no mapfile)
+  for line in "${lines[@]}"; do
+    f=${line%%$'\t'*}; size=${line##*$'\t'}; name=$(basename "$f")
+    case $name in *-factory-*) key=factory/$name ;; *) key=builds/${f%%/*}/$name ;; esac
+    have=$(wasabi s3api head-object --bucket "$WASABI_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null </dev/null || true)
+    if [[ $have == "$size" ]]; then info "wasabi: $key already uploaded"; continue; fi
+    info "wasabi: droplet uploading $key ($((size / 1000000)) MB)"
+    url=$(python3 -I branding/s3presign.py PUT "$WASABI_REGION" "$WASABI_BUCKET" "$key" 7200) || return 1
+    rsh "curl -fsS --retry 3 --retry-all-errors -o /dev/null -T '/build/releases/$f' '$url'" </dev/null \
+      || { echo "wasabi: droplet upload of $key failed" >&2; return 1; }
+    have=$(wasabi s3api head-object --bucket "$WASABI_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null </dev/null || true)
+    [[ $have == "$size" ]] || { echo "wasabi: $key holds ${have:-nothing}, expected $size bytes" >&2; return 1; }
+  done
+}
+
 fetch() {
   load_run
   mkdir -p releases logs
-  info "downloading releases"
   # img/install zips are skipped by default: the factory zip carries the same images and is what
   # the flasher and flash-all use. FETCH_ALL=1 downloads everything.
   local skip=(--exclude '*-img-*.zip' --exclude '*-install-*.zip' --exclude '*-install-*.zip.sig')
   [[ ${FETCH_ALL:-0} == 1 ]] && skip=()
-  rsync -a --partial --progress ${skip[@]+"${skip[@]}"} -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" releases/
+  if direct_upload_enabled; then
+    info "uploading release zips from the droplet straight to Wasabi"
+    upload_from_droplet || { echo "direct upload failed" >&2; return 1; }
+    # Only metadata comes here; target_files (incremental OTA input) stays on the droplet/cache.
+    skip+=(--exclude '*-factory-*.zip' --exclude '*-factory-*.zip.sig' --exclude '*-ota_update-*.zip' \
+           --exclude '*target_files*.zip')
+  else
+    local need free
+    need=$(rsh "du -sk --exclude='*-img-*.zip' --exclude='*-install-*.zip*' /build/releases | cut -f1") || return 1
+    free=$(df -k . | awk 'NR==2{print $4}')
+    (( free > need + 5000000 )) || { echo "not enough disk here: need $((need/1000000)) GB + 5 GB, have $((free/1000000)) GB" >&2; return 1; }
+  fi
+  info "downloading releases"
+  rsync -a --partial --progress ${skip[@]+"${skip[@]}"} -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" releases/ \
+    || { echo "download failed" >&2; return 1; }
   rsh 'cat /build/build.log' > "logs/build-$(date +%Y%m%d-%H%M%S).log" || true
   if rsh 'test -f /build/keys/.new'; then
     get_passphrase
@@ -306,7 +346,7 @@ upload_and_start() {
   info "uploading scaffold"
   rsh 'mkdir -p /build/chaos /build/keys && chmod 700 /build/keys' || return 1
   write_remote_config
-  rsync -a --delete -e "ssh $(ssh_opts)" remote vendor "root@$DROPLET_IP:/build/chaos/" || return 1
+  rsync -a --delete --exclude flasher/releases.json -e "ssh $(ssh_opts)" remote vendor flasher "root@$DROPLET_IP:/build/chaos/" || return 1
   rsync -a -e "ssh $(ssh_opts)" "$STATE/config.remote.env" "root@$DROPLET_IP:/build/chaos/config.env" || return 1
   if [[ -f $KEYS_ENC ]]; then
     info "uploading signing keys"
@@ -343,6 +383,66 @@ cmd_resume() {
   watch_build
 }
 
+# One droplet per device, all at once; each run fetches and tears down on its own. Then one
+# host sync publishes them together.
+cmd_build_parallel() {
+  local a keep=() assume_yes=0 dev pids=() devs=() ts rc failed=() n=0 line i
+  for a in "$@"; do case $a in
+    --keep) keep=(--keep) ;; -y|--yes) assume_yes=1 ;;
+    --detach) die "--detach builds one droplet; use PARALLEL=0 ./chaos build --detach" ;;
+  esac; done
+  for dev in $DEVICES; do
+    [[ -f $HERE/.state-$dev/run.env ]] && die "a run for $dev is already active (.state-$dev). ./chaos status"
+  done
+  local nd; nd=$(wc -w <<<"$DEVICES")
+  cat <<EOF
+Plan (parallel)
+  devices     : $DEVICES   (one droplet each, at the same time)
+  droplets    : ${DO_SIZES:-$DO_SIZE} in $DO_REGION (first available)
+  build cache : ${CACHE_DEVICES:-none}
+  each run    : builds, then uploads/fetches and deletes its own droplet; logs/run-<device>-*.log
+  afterwards  : ./chaos host sync, if every device succeeded
+EOF
+  if ((!assume_yes)); then
+    read -rp "Create $nd droplets and start? [y/N] " ok; [[ $ok == [yY]* ]] || exit 0
+  fi
+  get_passphrase
+  ts=$(date +%Y%m%d-%H%M%S); mkdir -p logs
+  on_abort() {
+    echo; info "aborting: stopping every device run and deleting its droplet"
+    kill ${pids[@]+"${pids[@]}"} 2>/dev/null; wait 2>/dev/null
+    for dev in ${devs[@]+"${devs[@]}"}; do CHAOS_STATE=$HERE/.state-$dev "$HERE/chaos" teardown || true; done
+    exit 130
+  }
+  trap on_abort INT TERM
+  for dev in $DEVICES; do
+    CHAOS_STATE=$HERE/.state-$dev DEVICES=$dev "$HERE/chaos" build -y ${keep[@]+"${keep[@]}"} \
+      > "logs/run-$dev-$ts.log" 2>&1 &
+    pids+=("$!"); devs+=("$dev")
+    info "$dev: started (logs/run-$dev-$ts.log)"
+    sleep 5
+  done
+  while :; do
+    local alive=0 p
+    for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+    ((alive)) || break
+    sleep 60; n=$((n+1))
+    if (( n % 10 == 0 )); then
+      for dev in "${devs[@]}"; do
+        line=$(grep -E '^\[[0-9]+h' "logs/run-$dev-$ts.log" | tail -1 | cut -c1-110)
+        echo "  $dev: ${line:-starting}"
+      done
+    fi
+  done
+  for i in "${!pids[@]}"; do
+    if wait "${pids[$i]}"; then info "${devs[$i]}: done"
+    else rc=$?; failed+=("${devs[$i]}"); echo "!! ${devs[$i]} failed (exit $rc): see logs/run-${devs[$i]}-$ts.log" >&2; fi
+  done
+  trap - INT TERM
+  (( ${#failed[@]} )) && die "failed: ${failed[*]} (the others were fetched; ./chaos host sync publishes them)"
+  if [[ -f $HSTATE/host.env ]]; then info "publishing all devices"; host_sync; fi
+}
+
 cmd_build() {
   local detach=0 assume_yes=0
   for a in "$@"; do case $a in
@@ -351,24 +451,43 @@ cmd_build() {
   esac; done
 
   load_config; need_doctl
-  [[ -f $RUN ]] && die "a run is already active. ./chaos status, then ./chaos teardown"
   [[ -f vendor/chaos/media/bootanimation.zip ]] || die "no boot animation. Run ./chaos bootanim"
+  # Several devices: one droplet per device, all at once (PARALLEL=0: one droplet, in turn).
+  if (( $(wc -w <<<"$DEVICES") > 1 )) && [[ ${PARALLEL:-1} == 1 ]]; then
+    cmd_build_parallel "$@"; return
+  fi
+  [[ -f $RUN ]] && die "a run is already active. ./chaos status, then ./chaos teardown"
 
+  # Droplet sizes to try in order (DO_SIZES); an explicit DO_SIZE override means only that one.
+  local sizes=() s
+  for s in $( [[ -n ${_ENV_DO_SIZE+x} ]] && echo "$DO_SIZE" || echo "${DO_SIZES:-$DO_SIZE}" ); do
+    doctl compute size list -o json | jq -e --arg s "$s" --arg r "$DO_REGION" \
+      '.[] | select(.slug==$s) | .regions | index($r)' >/dev/null && sizes+=("$s")
+  done
+  (( ${#sizes[@]} )) || die "none of ${DO_SIZES:-$DO_SIZE} is offered in $DO_REGION. See ./chaos sizes"
+  DO_SIZE=${sizes[0]}
   pick_image
   local price est cap
   price=$(hourly_price "$DO_SIZE")
-  [[ -n $price && $price != null ]] || die "size $DO_SIZE not offered. See ./chaos sizes"
-  doctl compute size list -o json | jq -e --arg s "$DO_SIZE" --arg r "$DO_REGION" \
-    '.[] | select(.slug==$s) | .regions | index($r)' >/dev/null \
-    || die "$DO_SIZE not available in $DO_REGION. Regions: $(doctl compute size list -o json | jq -r --arg s "$DO_SIZE" '.[]|select(.slug==$s)|.regions|join(" ")')"
   est=$(awk -v p="$price" -v h="$EST_HOURS" 'BEGIN{printf "%.2f", p*h}')
   cap=$(awk -v p="$price" -v h="$MAX_HOURS" 'BEGIN{printf "%.2f", p*h}')
+
+  # Persistent build cache: the device's own volume holds the tree and out/, so the next build
+  # of it only rebuilds what changed. Volumes outlive droplets (./chaos cache to list/delete).
+  CACHE_VOLUME=
+  local dev1=${DEVICES// /}
+  if (( $(wc -w <<<"$DEVICES") == 1 )) && [[ " ${CACHE_DEVICES:-} " == *" $dev1 "* ]]; then
+    CACHE_VOLUME=chaos-cache-$dev1
+    INCREMENTAL=1
+  fi
 
   cat <<EOF
 Plan
   devices     : $DEVICES   (base: GrapheneOS $GOS_TAG)
   image       : $DO_IMAGE ${IMAGE_NOTE:-}
-  droplet     : $DO_SIZE in $DO_REGION, \$$price/hr
+  droplet     : $DO_SIZE in $DO_REGION, \$$price/hr$( (( ${#sizes[@]} > 1 )) && echo "  (if unavailable: ${sizes[*]:1})")
+  build cache : $( [[ -n $CACHE_VOLUME ]] && echo "volume $CACHE_VOLUME (${CACHE_GB:-600} GB, ~\$$(( ${CACHE_GB:-600} / 10 ))/month, kept after the build; incremental)" || echo "none (full build)")
+  uploads     : $(direct_upload_enabled && echo "droplet -> Wasabi directly (only metadata comes here)" || echo "zips download to this machine")
   estimate    : ~${EST_HOURS}h = ~\$$est
   hard cap    : ${MAX_HOURS}h = \$$cap $( [[ -n $DO_SELF_DESTRUCT_TOKEN ]] && echo "(self-destruct armed)" || echo "(NO self-destruct token: only this terminal can stop billing)")
   mode        : $( ((detach)) && echo "detached: you must run ./chaos fetch && ./chaos teardown" || echo "attached: droplet is deleted when this command exits (Ctrl-C = abort + delete)")
@@ -405,12 +524,42 @@ EOF
     ud_args=(--user-data-file "$STATE/user-data.sh")
   fi
 
-  info "creating droplet $name"
-  local js
-  js=$(doctl compute droplet create "$name" --region "$DO_REGION" --size "$DO_SIZE" \
-         --image "$DO_IMAGE" --ssh-keys "$SSH_KEY_ID" --tag-name "$TAG" \
-         ${ud_args[@]+"${ud_args[@]}"} --wait -o json)
-  rm -f "$STATE/user-data.sh"
+  local vol_args=()
+  if [[ -n $CACHE_VOLUME ]]; then
+    local vjs vol_id
+    vjs=$(doctl compute volume list -o json | jq -c --arg n "$CACHE_VOLUME" --arg r "$DO_REGION" \
+            '[.[] | select(.name==$n and .region.slug==$r)] | first // empty')
+    if [[ -z $vjs ]]; then
+      info "creating cache volume $CACHE_VOLUME (${CACHE_GB:-600} GB) in $DO_REGION"
+      vjs=$(doctl compute volume create "$CACHE_VOLUME" --region "$DO_REGION" --size "${CACHE_GB:-600}GiB" \
+              --fs-type ext4 --tag chaos-cache -o json | jq -c '.[0]')
+    fi
+    vol_id=$(jq -r .id <<<"$vjs")
+    [[ $(jq '.droplet_ids | length' <<<"$vjs") == 0 ]] \
+      || die "cache volume $CACHE_VOLUME is attached to droplet $(jq -r '.droplet_ids[0]' <<<"$vjs"): is another $dev1 build running?"
+    vol_args=(--volumes "$vol_id")
+    save_run CACHE_VOLUME "$CACHE_VOLUME"
+  fi
+
+  local js="" try
+  for try in "${sizes[@]}"; do
+    DO_SIZE=$try; pick_image
+    info "creating droplet $name ($DO_SIZE)"
+    if js=$(doctl compute droplet create "$name" --region "$DO_REGION" --size "$DO_SIZE" \
+              --image "$DO_IMAGE" --ssh-keys "$SSH_KEY_ID" --tag-name "$TAG" \
+              ${vol_args[@]+"${vol_args[@]}"} ${ud_args[@]+"${ud_args[@]}"} --wait -o json 2>"$STATE/create.err"); then
+      break
+    fi
+    js=""
+    if grep -qiE "not available|unavailable|capacity|sold out|422" "$STATE/create.err"; then
+      info "$DO_SIZE is not available in $DO_REGION right now; trying the next size"
+      continue
+    fi
+    cat "$STATE/create.err" >&2; die "droplet create failed"
+  done
+  rm -f "$STATE/user-data.sh" "$STATE/create.err"
+  [[ -n $js ]] || die "no droplet size in (${sizes[*]}) could be created in $DO_REGION"
+  PRICE=$(hourly_price "$DO_SIZE"); save_run PRICE "$PRICE"; save_run DO_SIZE "$DO_SIZE"
   DROPLET_ID=$(jq -r '.[0].id' <<<"$js")
   DROPLET_IP=$(jq -r '.[0].networks.v4[] | select(.type=="public") | .ip_address' <<<"$js" | head -1)
   save_run DROPLET_ID "$DROPLET_ID"; save_run DROPLET_IP "$DROPLET_IP"
@@ -620,6 +769,11 @@ cmd_sizes() {
 
 cmd_status() {
   need_doctl
+  local sd
+  for sd in "$HERE"/.state-*; do
+    [[ $sd == "$STATE" || $sd == "$HERE/.state-host" || $sd == "$HERE/.state-snap" || ! -f $sd/run.env ]] && continue
+    ( RUN=$sd/run.env; load_run; echo "run $(basename "$sd"): $RUN_NAME droplet ${DROPLET_ID:-?} ${DROPLET_IP:-} ${DO_SIZE:-}" )
+  done
   if [[ -f $RUN ]]; then
     load_run
     local el; el=$(( $(date +%s) - STARTED ))
@@ -634,6 +788,26 @@ cmd_status() {
     doctl compute droplet list --tag-name "$t" --format ID,Name,PublicIPv4,SizeSlug,Status
   done
   echo "source snapshots:"; cmd_snapshots
+  echo "build cache volumes (kept between builds, ~\$0.10/GB-month):"; cmd_cache list
+}
+
+# Build cache volumes (CACHE_DEVICES): list, or delete one.
+cmd_cache() {
+  need_doctl
+  case ${1:-list} in
+    list)
+      doctl compute volume list -o json | jq -r '.[] | select(.name|startswith("chaos-cache-"))
+        | "  \(.name)  \(.size_gigabytes) GB  \(.region.slug)  \(if (.droplet_ids|length)>0 then "attached to \(.droplet_ids[0])" else "detached" end)"' ;;
+    rm)
+      local v=chaos-cache-${2:?usage: ./chaos cache rm <device>} vjs
+      vjs=$(doctl compute volume list -o json | jq -c --arg n "$v" '[.[] | select(.name==$n)] | first // empty')
+      [[ -n $vjs ]] || die "no volume $v"
+      [[ $(jq '.droplet_ids | length' <<<"$vjs") == 0 ]] || die "$v is attached to a droplet; tear that run down first"
+      read -rp "Delete $v ($(jq -r .size_gigabytes <<<"$vjs") GB)? The next ${2} build is a full one. [y/N] " ok
+      [[ $ok == [yY]* ]] || exit 0
+      doctl compute volume delete -f "$(jq -r .id <<<"$vjs")" && info "deleted $v" ;;
+    *) die "usage: ./chaos cache [list | rm <device>]" ;;
+  esac
 }
 
 cmd_nuke() {
@@ -648,7 +822,8 @@ cmd_nuke() {
   doctl compute ssh-key list -o json | jq -r "$keys | .id" \
     | while read -r id; do doctl compute ssh-key delete -f "$id"; done
   rm -rf "$HERE/.state" "$HERE/.state-snap"
-  info "done"
+  for sd in "$HERE"/.state-*; do [[ $sd == "$HERE/.state-host" ]] || rm -rf "$sd"; done
+  info "done (build cache volumes are kept: ./chaos cache)"
 }
 
 # ---- host: long-lived droplet serving the web flasher + OTA files via a Cloudflare tunnel
@@ -733,16 +908,21 @@ host_sync() {
   local stage files=() dev rel b
   stage=$(mktemp -d); trap 'rm -rf "${stage:-}"; trap - RETURN' RETURN
   cp -R flasher/index.html flasher/app.mjs flasher/vendor flasher/releases.json "$stage/"
-  local factory=()
+  local factory=() factory_remote=() ota_remote=()
   for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
     b=$(jq -r --arg d "$dev" '.devices[$d].build' flasher/releases.json)
     rel=$(ls -d releases/*/release-"$dev"-"$b" | head -1)
     for f in "$rel/$dev-factory-$b.zip" "$rel/$dev-factory-$b.zip.sig"; do
-      [[ -f $f ]] || continue
-      if [[ -n $base ]]; then factory+=("$f"); else files+=("$f"); fi
+      if [[ -f $f ]]; then
+        if [[ -n $base ]]; then factory+=("$f"); else files+=("$f"); fi
+      elif [[ -f $rel/$dev-factory-$b.zip.json && -n $base ]]; then
+        factory_remote+=("factory/$(basename "$f")")   # uploaded by the build droplet
+      fi
     done
     for f in "$rel/$dev-ota_update-$b.zip" "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
-      [[ -f $f ]] && files+=("$f")
+      if [[ -f $f ]]; then files+=("$f")
+      elif [[ $f == *-ota_update-* && -n $base ]]; then ota_remote+=("builds/$b/$(basename "$f")")
+      fi
     done
     ls "$rel"/"$dev"-incremental-*-"$b".zip >/dev/null 2>&1 && files+=("$rel"/"$dev"-incremental-*-"$b".zip)
   done
@@ -751,7 +931,7 @@ host_sync() {
     local have want
     have=$(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix factory/ \
              --query 'Contents[].[Key,Size]' --output text 2>/dev/null || true)
-    for f in "${factory[@]}"; do
+    for f in ${factory[@]+"${factory[@]}"}; do
       if grep -qxF "factory/$(basename "$f")	$(stat -f %z "$f")" <<<"$have"; then
         info "wasabi: $(basename "$f") already uploaded"
       else
@@ -759,10 +939,26 @@ host_sync() {
         wasabi s3 cp --only-show-errors "$f" "s3://$WASABI_BUCKET/factory/$(basename "$f")" || die "wasabi upload failed"
       fi
     done
-    want=$(for f in "${factory[@]}"; do echo "factory/$(basename "$f")"; done)
+    for key in ${factory_remote[@]+"${factory_remote[@]}"}; do
+      grep -qE "^$key[[:space:]]" <<<"$have" || die "wasabi: $key is missing (the droplet upload did not finish)"
+      info "wasabi: $(basename "$key") uploaded by the build droplet"
+    done
+    want=$(for f in ${factory[@]+"${factory[@]}"}; do echo "factory/$(basename "$f")"; done
+           for k in ${factory_remote[@]+"${factory_remote[@]}"}; do echo "$k"; done)
     while read -r key _; do
       [[ -n $key && $key != None ]] || continue
       grep -qxF "$key" <<<"$want" || { info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
+    done <<<"$have"
+    # OTA zips the droplets put in builds/<build>/: keep only the ones published now.
+    have=$(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix builds/ \
+             --query 'Contents[].[Key]' --output text 2>/dev/null || true)
+    for key in ${ota_remote[@]+"${ota_remote[@]}"}; do
+      grep -qxF "$key" <<<"$have" || die "wasabi: $key is missing (the droplet upload did not finish)"
+    done
+    while read -r key; do
+      [[ -n $key && $key != None ]] || continue
+      printf '%s\n' ${ota_remote[@]+"${ota_remote[@]}"} | grep -qxF "$key" \
+        || { info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
     done <<<"$have"
     for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
       local url; url=$(jq -r --arg d "$dev" '.devices[$d].url' flasher/releases.json)
@@ -774,11 +970,25 @@ host_sync() {
   # and only then the Updater metadata + releases.json that point at them. (During the upload,
   # the old metadata points at deleted files, so updates/installs 404 until it finishes.)
   local keep zips=() meta=() f
-  keep=$(for f in "${files[@]}"; do basename "$f"; done | tr '\n' ' ')
+  keep=$(for f in "${files[@]}"; do basename "$f"; done
+         for f in ${ota_remote[@]+"${ota_remote[@]}"}; do basename "$f"; done)
+  keep=$(tr '\n' ' ' <<<"$keep")
   for f in "${files[@]}"; do [[ $f == *.zip || $f == *.zip.sig ]] && zips+=("$f") || meta+=("$f"); done
   hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing old \$z\"; rm -f -- \"\$z\";; esac; done"
   info "uploading ${#zips[@]} release zips to the host (unchanged files are skipped)"
   ((${#zips[@]})) && hrsync -a --partial --progress "${zips[@]}" "root@$HOST_IP:/srv/chaos/www/"
+  # OTA zips that only exist in Wasabi: the host downloads them itself through a short-lived
+  # presigned GET URL (the bucket's builds/ prefix is private).
+  local key name size url
+  for key in ${ota_remote[@]+"${ota_remote[@]}"}; do
+    name=$(basename "$key")
+    size=$(wasabi s3api head-object --bucket "$WASABI_BUCKET" --key "$key" --query ContentLength --output text)
+    url=$(wasabi s3 presign "s3://$WASABI_BUCKET/$key" --expires-in 3600)
+    info "host: fetching $name from Wasabi ($((size / 1000000)) MB)"
+    hsh "cd /srv/chaos/www && if [ \"\$(stat -c %s '$name' 2>/dev/null)\" = '$size' ]; then echo '$name already on the host'; \
+         else curl -fsS --retry 3 -o '$name.part' '$url' && [ \"\$(stat -c %s '$name.part')\" = '$size' ] && mv '$name.part' '$name'; fi" \
+      || die "host could not download $name from Wasabi"
+  done
   hrsync -a "${meta[@]}" "$stage/" "root@$HOST_IP:/srv/chaos/www/"
   hsh "chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
   [[ -n $HOST_DOMAIN ]] && info "published: https://$HOST_DOMAIN/"
@@ -876,6 +1086,7 @@ case $cmd in
   snapshots) cmd_snapshots ;;
   status)   cmd_status ;;
   logs)     need_doctl; load_run; rsh 'tail -n 50 -f /build/build.log' ;;
+  cache)    cmd_cache "$@" ;;
   ssh)      load_run; # shellcheck disable=SC2046
             exec ssh $(ssh_opts) -t "root@$DROPLET_IP" 'tmux attach -t build 2>/dev/null || bash -l' ;;
   fetch)    need_doctl; load_config; fetch ;;
