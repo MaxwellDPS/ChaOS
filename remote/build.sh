@@ -146,6 +146,7 @@ for tag in "${!TAG_DEVICES[@]}"; do
   bash "$SCAFFOLD/remote/wifi_idle.sh" "$SRC"
   bash "$SCAFFOLD/remote/bootanim_pick.sh" "$SRC"
   bash "$SCAFFOLD/remote/wifimon.sh" "$SRC" "${WIFI_MONITOR:-0}" "${WIFI_MONITOR_SHELL:-0}"
+  bash "$SCAFFOLD/remote/cbtest.sh" "$SRC" "${CB_TEST:-0}" "${CB_TEST_SHELL:-0}"
 
   rm -rf "$SRC/keys"; ln -s "$KEYS" "$SRC/keys"
 
@@ -198,9 +199,13 @@ for tag in "${!TAG_DEVICES[@]}"; do
 
     # Staged product partition: make-built trees use out/target/product/<dev>/product; Android 17
     # (soong-only) stages it under fsgen's generated product image instead.
-    prod=out/target/product/$dev/product
-    [[ -d $prod ]] || prod=out/soong/.intermediates/build/soong/fsgen/${dev}_generated_product_image/android_common/product
-    [[ -d $prod ]] || { echo "can't find the staged product partition for $dev" >&2; exit 1; }
+    # (An incremental out/ can hold both; use the one that has the staged media.)
+    prod=""
+    for d in out/soong/.intermediates/build/soong/fsgen/${dev}_generated_product_image/android_common/product \
+             out/target/product/$dev/product; do
+      [[ -f $d/media/bootanimation.zip ]] && { prod=$d; break; }
+    done
+    [[ -n $prod ]] || { echo "can't find the staged product partition (with media/bootanimation.zip) for $dev" >&2; exit 1; }
     built_anim=$prod/media/bootanimation.zip
     if ! cmp -s "$built_anim" vendor/chaos/media/bootanimation.zip; then
       echo "built image does not contain the ChaOS boot animation ($built_anim)" >&2; exit 1
@@ -218,6 +223,11 @@ for tag in "${!TAG_DEVICES[@]}"; do
       [[ -n $found ]] || { echo "OEM app ChaOS_$name missing from the product image" >&2; exit 1; }
       echo "OEM app verified: $found"
     done
+    if [[ -f vendor/chaos/cbtest/.enabled ]]; then
+      found=$(find "$prod/app" "$prod/priv-app" -name 'ChaOS_CbTest*.apk' 2>/dev/null | head -1)
+      [[ -n $found ]] || { echo "CB test app ChaOS_CbTest missing from the product image" >&2; exit 1; }
+      echo "CB test app verified: $found"
+    fi
 
     phase "$dev: sign + release"
     make_keys "$dev"
