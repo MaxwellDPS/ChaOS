@@ -6,7 +6,7 @@
             android:key="feed_enabled"
             android:title="@string/feed_enabled"
             android:summary="@string/feed_enabled_summary"
-            android:defaultValue="false" />
+            android:defaultValue="@bool/default_feed_enabled" />
         <EditTextPreference
             android:key="feed_url"
             android:title="@string/feed_url"

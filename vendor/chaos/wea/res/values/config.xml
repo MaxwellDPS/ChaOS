@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- remote/wea.sh rewrites this (WEA_SHELL, WEA_FEED_URL). -->
+<!-- remote/wea.sh rewrites this (WEA_SHELL, WEA_FEED_URL, WEA_FEED_ON). -->
 <resources>
     <bool name="shell_trigger">false</bool>
     <!-- Default feed URL (WEA_FEED_URL). The monitor stays off until switched on. -->
     <string name="default_feed_url" translatable="false"></string>
+    <!-- WEA_FEED_ON=1 (dev builds): "Monitor feed" and all feed alert types default on.
+         Only a default: a value the user has set in Settings wins. -->
+    <bool name="default_feed_enabled">false</bool>
+    <bool name="default_types_enabled">false</bool>
 </resources>

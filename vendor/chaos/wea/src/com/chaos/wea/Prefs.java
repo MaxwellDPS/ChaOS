@@ -31,7 +31,8 @@ final class Prefs {
     }
 
     static boolean feedEnabled(Context c) {
-        return get(c).getBoolean(FEED_ENABLED, false);
+        // Build-time default (WEA_FEED_ON) until the user flips the switch.
+        return get(c).getBoolean(FEED_ENABLED, c.getResources().getBoolean(R.bool.default_feed_enabled));
     }
 
     static String feedUrl(Context c) {
@@ -49,7 +50,8 @@ final class Prefs {
     }
 
     static boolean feedTypeEnabled(Context c, String cls) {
-        return get(c).getBoolean(FEED_TYPE_PREFIX + cls, false);
+        return get(c).getBoolean(FEED_TYPE_PREFIX + cls,
+                c.getResources().getBoolean(R.bool.default_types_enabled));
     }
 
     static int feedTypesEnabled(Context c) {

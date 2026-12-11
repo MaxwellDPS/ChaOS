@@ -1,6 +1,6 @@
 # ChaOS WEA (`ChaOS_Wea`, `com.chaos.wea`)
 
-**System → ChaOS → WEA Alerts.** Lets you raise wireless emergency alerts (WEA/CMAS/ETWS) through the phone's real cell broadcast stack, either from a test menu or from a remote HTTP(S)/WS(S) feed. There's no launcher icon. Built only with `WEA=1` (see `remote/wea.sh`). `WEA_FEED_URL` presets the feed URL (dev builds: `ws://192.168.0.58:8765/wea/ws`, the alert-console server); "Monitor feed" still defaults off. It's a novelty/test feature, not a production alerting system.
+**System → ChaOS → WEA Alerts.** Lets you raise wireless emergency alerts (WEA/CMAS/ETWS) through the phone's real cell broadcast stack, either from a test menu or from a remote HTTP(S)/WS(S) feed. There's no launcher icon. Built only with `WEA=1` (see `remote/wea.sh`). `WEA_FEED_URL` presets the feed URL (dev builds: `ws://192.168.0.58:8765/wea/ws`, the alert-console server); "Monitor feed" and the per-type switches default off, unless `WEA_FEED_ON=1` (dev builds) makes them all default on. A choice made in Settings always wins. It's a novelty/test feature, not a production alerting system.
 
 ## Settings
 

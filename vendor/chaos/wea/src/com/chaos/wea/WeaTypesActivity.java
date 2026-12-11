@@ -29,7 +29,8 @@ public class WeaTypesActivity extends BaseSettingsActivity {
                 sw.setTitle(t[1]);
                 sw.setSummary(getString("presidential".equals(t[0])
                         ? R.string.feed_type_presidential_summary : R.string.feed_type_summary, t[2]));
-                sw.setDefaultValue(false);
+                // Must match Prefs.feedTypeEnabled: opening this screen persists the default.
+                sw.setDefaultValue(getResources().getBoolean(R.bool.default_types_enabled));
                 screen.addPreference(sw);
             }
             setPreferenceScreen(screen);
