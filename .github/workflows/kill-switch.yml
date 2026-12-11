@@ -27,9 +27,14 @@ jobs:
       DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
     steps:
       - name: Disable Auto release
-        run: gh workflow disable auto-release.yml || true
+        run: |
+          gh api -X PUT "repos/$GH_REPO/actions/workflows/auto-release.yml/disable" || true
+          state=$(gh api "repos/$GH_REPO/actions/workflows/auto-release.yml" -q .state)
+          echo "Auto release: $state"
+          [[ $state == disabled* ]]
 
       - name: Cancel Auto release runs
+        if: always()
         run: |
           for s in queued in_progress waiting pending; do
             gh run list --workflow auto-release.yml --status "$s" --json databaseId -q '.[].databaseId'
@@ -38,17 +43,23 @@ jobs:
           done
 
       - name: Delete build droplets
+        if: always()
+        shell: bash
         run: |
+          set -euo pipefail
           v=2.17.0
           curl -fsSL -o /tmp/doctl.tgz "https://github.com/digitalocean/doctl/releases/download/v$v/doctl-$v-linux-amd64.tar.gz"
           echo "55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de  /tmp/doctl.tgz" | sha256sum -c --quiet
           sudo tar xzf /tmp/doctl.tgz -C /usr/local/bin doctl
           # Twice, a minute apart: a cancelled run may still be creating one.
           for pass in 1 2; do
-            doctl compute droplet list --tag-name chaos-build --format ID,Name --no-header \
-              | while read -r id name; do echo "deleting $name"; doctl compute droplet delete -f "$id" || true; done
+            list=$(doctl compute droplet list --tag-name chaos-build --format ID,Name --no-header)
+            while read -r id name; do
+              [[ -n $id ]] || continue
+              echo "deleting $name"; doctl compute droplet delete -f "$id" || true
+            done <<<"$list"
             [[ $pass == 2 ]] || sleep 60
           done
-          left=$(doctl compute droplet list --tag-name chaos-build --format ID --no-header | wc -l)
-          echo "build droplets left: $left"
-          [[ $left == 0 ]]
+          left=$(doctl compute droplet list --tag-name chaos-build --format ID --no-header)
+          echo "build droplets left: $(grep -c . <<<"$left" || true)"
+          [[ -z $left ]]

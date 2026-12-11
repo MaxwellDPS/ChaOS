@@ -83,7 +83,10 @@ check() {
     say "Not building: DigitalOcean spend this month is \$$usd; one more build (~\$$EST_BUILD_USD) would pass the \$$MAX_MONTHLY_USD limit."
     out build=no; return
   fi
-  if [[ -n $(doctl compute droplet list --tag-name chaos-build --format ID --no-header) ]]; then
+  local drops
+  drops=$(doctl compute droplet list --tag-name chaos-build --format ID --no-header) \
+    || { echo "::error::can't list droplets: check the DIGITALOCEAN_ACCESS_TOKEN secret"; exit 1; }
+  if [[ -n $drops ]]; then
     say "A ChaOS build is already running (droplets tagged chaos-build): not starting another."
     out build=no; return
   fi
