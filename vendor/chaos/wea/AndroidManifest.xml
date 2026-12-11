@@ -12,6 +12,9 @@
          Dangerous + hard-restricted: pre-granted by etc/default-permissions-chaos-wea.xml;
          system apps are exempt from the restriction. -->
     <uses-permission android:name="android.permission.READ_CELL_BROADCASTS" />
+    <!-- Android 17 local network protection: apps targeting 37 can't reach LAN hosts (e.g. a
+         feed at ws://192.168.x.y) without it. Dangerous; pre-granted by default-permissions. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- Package visibility: the CellBroadcastService module lives in an APEX. -->
     <queries>

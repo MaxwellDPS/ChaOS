@@ -3,5 +3,6 @@
 <exceptions>
     <exception package="com.chaos.wea">
         <permission name="android.permission.READ_CELL_BROADCASTS" fixed="false"/>
+        <permission name="android.permission.ACCESS_LOCAL_NETWORK" fixed="false"/>
     </exception>
 </exceptions>
