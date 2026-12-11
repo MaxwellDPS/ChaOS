@@ -21,8 +21,13 @@ DOCTL_SHA256=55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de
 START_FILE=$RUNNER_TEMP/chaos-ci-start   # epoch seconds when this run started creating droplets
 FW_FILE=$RUNNER_TEMP/chaos-ci-fw-ip      # runner IP allowed through the host firewall
 
-cfg() { # shellcheck disable=SC1091
-  source config.env; }
+# config.env, but DEVICES from the workflow (if set) wins: the job builds only those devices.
+cfg() {
+  local d=${DEVICES:-}
+  # shellcheck disable=SC1091
+  source config.env
+  [[ -z $d ]] || DEVICES=$d
+}
 w() {
   AWS_ACCESS_KEY_ID=$WASABI_ACCESS_KEY AWS_SECRET_ACCESS_KEY=$WASABI_SECRET_KEY \
     AWS_DEFAULT_REGION=$WASABI_REGION aws --endpoint-url "https://s3.$WASABI_REGION.wasabisys.com" "$@"
@@ -61,8 +66,8 @@ check() {
     say "A ChaOS build is already running (droplets tagged chaos-build): not starting another."
     out build=no; return
   fi
-  # Every device is built, not only the ones with a new release: host sync publishes
-  # releases.json from this run's builds alone.
+  # Every device in DEVICES is built, not only the ones with a new release (they share a
+  # GrapheneOS release in practice, and one build keeps them in step).
   sig=$(for d in $DEVICES; do
           printf '%s:%s ' "$d" "$(curl -fsS --retry 3 "https://releases.grapheneos.org/$d-stable" | awk '{print $1}')"
         done)
@@ -128,6 +133,21 @@ publish() {
   local ip; ip=$(curl -fsS4 https://api.ipify.org); mask "$ip"
   doctl compute firewall add-rules "$HOST_FW_ID" --inbound-rules "protocol:tcp,ports:22,address:$ip/32"
   echo "$ip" > "$FW_FILE"
+  # Devices this job did not build: put back their published release metadata (from the last
+  # host sync), so releases.json keeps them and their files in the bucket are not pruned.
+  local pub=$RUNNER_TEMP/published d b j
+  w s3 sync --only-show-errors "s3://$WASABI_BUCKET/ci/published/" "$pub/"
+  for d in "$pub"/*/; do
+    [[ -d $d ]] || continue
+    d=$(basename "$d")
+    compgen -G "releases/*/release-$d-*" >/dev/null && continue
+    j=$(ls "$pub/$d/$d"-factory-*.zip.json 2>/dev/null | head -1 || true)
+    [[ -n $j ]] || { echo "::warning::no published metadata for $d; it drops out of releases.json"; continue; }
+    b=$(sed -E 's/.*-factory-([0-9]+)\.zip\.json$/\1/' <<<"$j")
+    mkdir -p "releases/$b/release-$d-$b"
+    cp "$pub/$d"/* "releases/$b/release-$d-$b/"
+    echo "$d: keeping published build $b"
+  done
   if ! ./chaos host sync > logs/ci-publish.log 2>&1; then
     tail -5 logs/ci-publish.log | scrub
     say "Built, but publishing failed. Logs: s3://$WASABI_BUCKET/ci/logs/$RUN_ID/"

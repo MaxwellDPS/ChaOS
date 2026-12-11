@@ -1079,6 +1079,20 @@ host_sync() {
     # For ./chaos watch on a GitHub runner (Cloudflare may refuse it the public copy).
     wasabi s3 cp --only-show-errors flasher/releases.json "s3://$WASABI_BUCKET/ci/releases.json" \
       || echo "warning: could not copy releases.json to the bucket" >&2
+    # Each device's small release metadata (channel files, factory zip summary, GrapheneOS
+    # release), so a run that builds only some devices (ci/auto-release.sh) republishes the rest.
+    local pd fz; pd=$(mktemp -d)
+    for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
+      b=$(jq -r --arg d "$dev" '.devices[$d].build' flasher/releases.json)
+      rel=$(ls -d releases/*/release-"$dev"-"$b" | head -1)
+      fz=$rel/$dev-factory-$b.zip
+      [[ -f $fz.json || ! -f $fz ]] || python3 flasher/serve.py --inspect "$fz" > "$fz.json"
+      mkdir -p "$pd/$dev"
+      for f in "$rel/$dev"-{stable,beta,testing,alpha,gos} "$fz.json"; do [[ -f $f ]] && cp "$f" "$pd/$dev/"; done
+    done
+    wasabi s3 sync --only-show-errors --delete "$pd/" "s3://$WASABI_BUCKET/ci/published/" \
+      || echo "warning: could not copy the release metadata to the bucket" >&2
+    rm -rf "$pd"
     # Now that the metadata points at the new builds: drop old redirects and old OTA objects.
     local list; list=" ${ota[*]-} "
     hsh "cd /srv/chaos/ota 2>/dev/null && for m in *; do [[ -e \$m ]] || continue; case '$list' in *\" \$m \"*) ;; *) rm -f -- \"\$m\";; esac; done"

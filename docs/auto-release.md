@@ -1,7 +1,11 @@
 # Automatic releases
 
-`.github/workflows/auto-release.yml` builds, signs and publishes ChaOS for every device in
-`DEVICES` whenever GrapheneOS moves its stable channel. Nobody approves it.
+`.github/workflows/auto-release.yml` builds, signs and publishes ChaOS for the Pixel 9 Pro XL
+(komodo) and Pixel 8 (shiba) whenever GrapheneOS moves its stable channel. Nobody approves it.
+Which devices is `DEVICES` in the workflow. Other devices in `config.env` (comet, caiman) stay
+published at their last build: each host sync keeps every device's small release metadata in
+`ci/published/` in the bucket, and the job puts it back for the devices it did not build. Build
+those by hand with `./chaos build`.
 
 ## What it does
 
@@ -34,7 +38,7 @@ removed) and the published build numbers.
 The workflow does not start when any droplet tagged `chaos-build` exists, for example a build
 you started yourself. The attempts are recorded in `ci/ledger.tsv` in the bucket.
 
-A build of four devices costs about $17. GrapheneOS ships 2 to 4 stable releases a month.
+A build of the two devices costs about $8. GrapheneOS ships 2 to 4 stable releases a month.
 
 To build by hand: Actions, Auto release, Run workflow. Tick `force` to build without a new
 release; this ignores both limits.

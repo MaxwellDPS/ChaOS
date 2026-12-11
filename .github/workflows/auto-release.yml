@@ -26,6 +26,9 @@ jobs:
     timeout-minutes: 345
     environment: release
     env:
+      # Built and published by this job (Pixel 9 Pro XL, Pixel 8). Other devices in config.env
+      # keep their last published build; build them by hand with ./chaos build.
+      DEVICES: komodo shiba
       FORCE: ${{ inputs.force && '1' || '0' }}
       DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
     steps:
