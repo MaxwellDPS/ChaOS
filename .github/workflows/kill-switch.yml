@@ -1,0 +1,54 @@
+# Emergency stop for automatic releases: run it from Actions (also in the GitHub mobile app).
+# 1. Disables the Auto release workflow, so no new run starts (re-enable it from Actions).
+# 2. Cancels any Auto release run that is queued or in progress.
+# 3. Deletes every droplet tagged chaos-build, including builds started by hand.
+# The update server (tag chaos-host) and the build cache volumes are not touched.
+name: Kill switch
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type STOP to disable automatic releases and delete every build droplet
+        required: true
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  stop:
+    runs-on: ubuntu-24.04
+    environment: release
+    if: inputs.confirm == 'STOP'
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+    steps:
+      - name: Disable Auto release
+        run: gh workflow disable auto-release.yml || true
+
+      - name: Cancel Auto release runs
+        run: |
+          for s in queued in_progress waiting pending; do
+            gh run list --workflow auto-release.yml --status "$s" --json databaseId -q '.[].databaseId'
+          done | sort -u | while read -r id; do
+            echo "cancelling run $id"; gh run cancel "$id" || true
+          done
+
+      - name: Delete build droplets
+        run: |
+          v=2.17.0
+          curl -fsSL -o /tmp/doctl.tgz "https://github.com/digitalocean/doctl/releases/download/v$v/doctl-$v-linux-amd64.tar.gz"
+          echo "55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de  /tmp/doctl.tgz" | sha256sum -c --quiet
+          sudo tar xzf /tmp/doctl.tgz -C /usr/local/bin doctl
+          # Twice, a minute apart: a cancelled run may still be creating one.
+          for pass in 1 2; do
+            doctl compute droplet list --tag-name chaos-build --format ID,Name --no-header \
+              | while read -r id name; do echo "deleting $name"; doctl compute droplet delete -f "$id" || true; done
+            [[ $pass == 2 ]] || sleep 60
+          done
+          left=$(doctl compute droplet list --tag-name chaos-build --format ID --no-header | wc -l)
+          echo "build droplets left: $left"
+          [[ $left == 0 ]]

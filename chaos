@@ -45,7 +45,9 @@ write_remote_config() {
 }
 need_doctl() {
   command -v doctl >/dev/null || die "doctl not installed: brew install doctl && doctl auth init"
-  doctl account get >/dev/null 2>&1 || die "doctl not authenticated: doctl auth init"
+  # region list, not account get: a custom-scoped token (the auto-release workflow's) may lack account:read.
+  doctl compute region list >/dev/null 2>&1 || doctl account get >/dev/null 2>&1 \
+    || die "doctl not authenticated: doctl auth init"
 }
 load_run() { [[ -f $RUN ]] || die "no active run (.state/run.env missing)"; source "$RUN"; }
 save_run() { printf '%s=%q\n' "$@" >> "$RUN"; }   # save_run KEY VALUE

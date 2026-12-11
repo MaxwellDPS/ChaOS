@@ -30,6 +30,7 @@ removed) and the published build numbers.
 
 | Limit | Default | Where |
 |---|---|---|
+| DigitalOcean spend this month (whole account) | $100: no build starts if this build (~$10) would pass it; a running build is stopped and its droplets deleted once it is over | `MAX_MONTHLY_USD`, `EST_BUILD_USD` in `ci/auto-release.sh` |
 | Automatic builds of one GrapheneOS release that did not publish | 2 | `MAX_TRIES` in `ci/auto-release.sh` |
 | Automatic builds started per calendar month | 6 | `MAX_PER_MONTH` |
 | Job time | 345 min | `timeout-minutes` in the workflow |
@@ -43,7 +44,18 @@ A build of the two devices costs about $8. GrapheneOS ships 2 to 4 stable releas
 To build by hand: Actions, Auto release, Run workflow. Tick `force` to build without a new
 release; this ignores both limits.
 
-To stop it: Actions, Auto release, the three-dot menu, Disable workflow.
+The spending limit also applies to forced runs. It uses DigitalOcean's month-to-date usage,
+which DigitalOcean updates only a few times a day, so a build that just finished may not be
+counted yet.
+
+To stop everything now, use the **Kill switch**: Actions, Kill switch, Run workflow, and type
+`STOP`. This also works from the GitHub mobile app. It disables Auto release, cancels any run
+that is queued or in progress, and deletes every droplet tagged `chaos-build`, including builds
+you started by hand. It does not touch the update server or the cache volumes. To turn automatic
+releases back on: Actions, Auto release, Enable workflow. On your own machine, `./chaos nuke`
+deletes the build droplets.
+
+To only pause it: Actions, Auto release, the three-dot menu, Disable workflow.
 
 GitHub pauses scheduled workflows in a public repository after 60 days without a commit. It
 sends an email before that happens, and you re-enable the workflow with one click.
@@ -59,6 +71,7 @@ sends an email before that happens, and you re-enable the workflow with one clic
    - `tag`: create, read
    - `firewall`: read, update (the host's SSH rule)
    - `account`, `regions`, `sizes`, `image`, `snapshot`, `actions`: read
+   - `billing`: read (the spending limit; without it no build starts)
 2. On your own machine, run `ci/setup.sh` from the repository root. It creates the GitHub
    environment `release` (deployments from `main` only) with the secrets. It asks for the
    DigitalOcean token the first time. It also uploads the encrypted keys and the OEM APKs to `ci/`.

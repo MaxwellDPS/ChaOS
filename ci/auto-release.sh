@@ -16,6 +16,8 @@ cd "$(dirname "$0")/.."
 RUN_ID=${GITHUB_RUN_ID:-local}
 MAX_TRIES=${MAX_TRIES:-2}           # automatic builds of one GrapheneOS release before giving up
 MAX_PER_MONTH=${MAX_PER_MONTH:-6}   # automatic builds started per calendar month
+MAX_MONTHLY_USD=${MAX_MONTHLY_USD:-100}  # DigitalOcean month-to-date spend that halts builds
+EST_BUILD_USD=${EST_BUILD_USD:-10}       # what one build adds (two devices: ~$8)
 DOCTL_VERSION=2.17.0
 DOCTL_SHA256=55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de
 START_FILE=$RUNNER_TEMP/chaos-ci-start   # epoch seconds when this run started creating droplets
@@ -54,6 +56,15 @@ setup() {
   command -v rsync >/dev/null || sudo apt-get install -yq rsync
 }
 
+# DigitalOcean month-to-date usage in whole dollars (the whole account; needs billing:read).
+# DigitalOcean updates it a few times a day, so it can lag a recent build.
+spend() {
+  local u
+  u=$(doctl balance get -o json 2>/dev/null | jq -r '.month_to_date_usage // empty') || true
+  [[ $u =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  printf '%.0f\n' "$u"
+}
+
 check() {
   cfg
   local w_out devs sig ledger month tries started d
@@ -62,6 +73,16 @@ check() {
   devs=$(sed -n 's/^build: *//p' <<<"$w_out")
   if [[ $devs == none && ${FORCE:-0} != 1 ]]; then out build=no; return; fi
 
+  # Spending cap: applies to forced builds too.
+  local usd
+  if ! usd=$(spend); then
+    say "Not building: can't read DigitalOcean's month-to-date spend (the token needs billing:read)."
+    out build=no; return
+  fi
+  if (( usd + EST_BUILD_USD > MAX_MONTHLY_USD )); then
+    say "Not building: DigitalOcean spend this month is \$$usd; one more build (~\$$EST_BUILD_USD) would pass the \$$MAX_MONTHLY_USD limit."
+    out build=no; return
+  fi
   if [[ -n $(doctl compute droplet list --tag-name chaos-build --format ID --no-header) ]]; then
     say "A ChaOS build is already running (droplets tagged chaos-build): not starting another."
     out build=no; return
@@ -107,10 +128,20 @@ build() {
   done
 
   date -u +%s > "$START_FILE"
-  local t0 rc=0 hb
+  local t0 rc=0 hb pid
   t0=$(date +%s)
-  ( while sleep 600; do echo "building: $(( ($(date +%s) - t0) / 60 )) min"; done ) & hb=$!
-  ./chaos build -y > logs/ci-build.log 2>&1 || rc=$?
+  ./chaos build -y > logs/ci-build.log 2>&1 & pid=$!
+  # Every 10 min: progress, and the spending cap. Over the cap, stop the build: ./chaos
+  # stops every device run and deletes its droplet.
+  ( while sleep 600; do
+      echo "building: $(( ($(date +%s) - t0) / 60 )) min"
+      u=$(spend) || continue
+      if (( u > MAX_MONTHLY_USD )); then
+        echo "::error::DigitalOcean spend this month is \$$u, over the \$$MAX_MONTHLY_USD limit: stopping the build"
+        kill -TERM "$pid"; break   # (background jobs ignore SIGINT; chaos traps TERM)
+      fi
+    done ) & hb=$!
+  wait "$pid" || rc=$?
   kill "$hb" 2>/dev/null || true
   grep -E '^(!!|error:)|: done$|done \|' logs/ci-build.log | scrub | tail -20 || true
   if (( rc != 0 )); then
@@ -169,12 +200,15 @@ cleanup() {
   fi
   # Each device run deletes its own droplet; this catches a cancelled or timed-out job, and a
   # droplet kept after a failed download. Only droplets created since this run's build started.
+  # (Droplet names carry their creation time: chaos-build-YYYYmmdd-HHMMSS, UTC on the runner.)
   if [[ -f $START_FILE ]]; then
-    local id
-    doctl compute droplet list --tag-name chaos-build -o json \
-      | jq -r --argjson s "$(( $(cat "$START_FILE") - 60 ))" \
-          '.[] | select((.created_at | fromdateiso8601) >= $s) | .id' \
-      | while read -r id; do
+    local s id name t
+    s=$(( $(cat "$START_FILE") - 60 ))
+    doctl compute droplet list --tag-name chaos-build --format ID,Name --no-header \
+      | while read -r id name; do
+          [[ $name =~ ^chaos-build-([0-9]{8})-([0-9]{2})([0-9]{2})([0-9]{2})$ ]] || continue
+          t=$(date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" +%s) || continue
+          (( t >= s )) || continue
           echo "deleting leftover build droplet $id"
           doctl compute droplet delete -f "$id" || true
         done
