@@ -115,9 +115,13 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
         cancelAlarm();
         stopWs();
         mode = Mode.OFF;
-        AckReporter.get(ctx).setFeedUrl("");
-        if (!Prefs.isOwner(ctx)) return;
+        AckReporter acks = AckReporter.get(ctx);
+        if (!Prefs.isOwner(ctx)) {
+            acks.setFeedUrl("");
+            return;
+        }
         if (!Prefs.feedEnabled(ctx)) {
+            acks.setFeedUrl("");          // monitor off: drop unsent acks, send nothing
             Prefs.status(ctx, "Off");
             return;
         }
@@ -128,10 +132,11 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
             scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
             if (u.getHost() == null) throw new IllegalArgumentException();
         } catch (Exception e) {
+            acks.setFeedUrl("");
             Prefs.status(ctx, url.isEmpty() ? "No feed URL set" : "Invalid feed URL");
             return;
         }
-        AckReporter.get(ctx).setFeedUrl(url);
+        acks.setFeedUrl(url);             // acks queued for another URL are dropped
         if (scheme.equals("https") || scheme.equals("http")) {
             mode = Mode.POLL;
             Prefs.status(ctx, "Polling every " + Prefs.pollMinutes(ctx) + " min");
@@ -227,7 +232,7 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
                 }
                 ws = c;
                 backoff = 5_000;
-                AckReporter.get(ctx).attach(c);
+                AckReporter.get(ctx).attach(c, u);
                 Prefs.status(ctx, "Connected");
                 Log.i(TAG, "ws connected");
                 c.readLoop(this::onWsMessage);

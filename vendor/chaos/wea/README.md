@@ -68,6 +68,7 @@ An alert can carry `"geo": {"circles":[{"lat","lon","radius_km"}], "polygons":[[
 
 Feed alerts are acknowledged per device, so the alert console can show which phone got and displayed what:
 
+- Scope: acks go only to the configured feed's own origin (its socket, or the same host/port over http(s)) and only while Monitor feed is on. Each queued ack is bound to the feed URL it was made for. Turning the monitor off clears the queue, and changing the URL drops acks made for the old URL.
 - Identity: a random per-install UUID (`device_id` in prefs; no hardware ids) plus the phone's Device name, model, app version and build.
 - WS feeds: a `hello` text frame right after connect, then one `ack` frame per stage. HTTP polls send `X-Chaos-Device` / `X-Chaos-Device-Name` headers and POST `{"acks":[…]}` to the sibling `…/ack` URL (e.g. `http://h:8765/wea/ack`). Unsent acks (max 200) are kept and retried.
 - Stages: `received → delivered` (handed to CellBroadcastService) `→ broadcast` (CBS stored and dispatched it) `→ displayed` (the alert UI showed it). Terminal stages: `duplicate`, `ignored` (type_off), `outside_area` (geofenced), `rejected` (reason), `failed`; `rate_limited` is retried.
