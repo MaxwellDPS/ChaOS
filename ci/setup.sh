@@ -43,10 +43,15 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass fd:3 -in secrets/keys.tar
 printf '%s' "$pass" | sec CHAOS_KEYS_PASSPHRASE
 unset pass
 if ! gh secret list --env release --repo "$REPO" | grep -q '^DIGITALOCEAN_ACCESS_TOKEN'; then
-  read -rsp "DigitalOcean token for the workflow (custom scopes, see docs/auto-release.md): " t; echo
-  [[ -n $t ]] || { echo "no token given" >&2; exit 1; }
-  printf '%s' "$t" | sec DIGITALOCEAN_ACCESS_TOKEN
-  unset t
+  if [[ -t 0 ]]; then
+    read -rsp "DigitalOcean token for the workflow (custom scopes, see docs/auto-release.md): " t; echo
+    [[ -n $t ]] || { echo "no token given" >&2; exit 1; }
+    printf '%s' "$t" | sec DIGITALOCEAN_ACCESS_TOKEN
+    unset t
+  else
+    echo "!! DIGITALOCEAN_ACCESS_TOKEN not set: it has to be typed into a terminal. In a terminal run:" >&2
+    echo "!!   gh secret set DIGITALOCEAN_ACCESS_TOKEN --env release --repo $REPO" >&2
+  fi
 fi
 
 echo "==> bucket ci/ (private): signing keys (encrypted) and OEM APKs"
