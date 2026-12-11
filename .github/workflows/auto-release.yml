@@ -1,0 +1,55 @@
+# Builds, signs and publishes ChaOS for every device when GrapheneOS ships a new stable release.
+# Fully unattended; see docs/auto-release.md for the secrets, limits and how to stop it.
+name: Auto release
+
+on:
+  schedule:
+    - cron: "23 * * * *"   # hourly; a build starts only when GrapheneOS stable moved
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build and publish now, even without a new GrapheneOS release (ignores the retry and monthly limits)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'MaxwellDPS/ChaOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    environment: release
+    env:
+      FORCE: ${{ inputs.force && '1' || '0' }}
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        env:
+          CHAOS_CONFIG_ENV: ${{ secrets.CHAOS_CONFIG_ENV }}
+        run: ci/auto-release.sh setup
+
+      - name: Check for a new GrapheneOS release
+        id: check
+        run: ci/auto-release.sh check
+
+      - name: Build, sign and publish
+        if: steps.check.outputs.build == 'yes'
+        env:
+          CHAOS_KEYS_PASSPHRASE: ${{ secrets.CHAOS_KEYS_PASSPHRASE }}
+          CHAOS_HOST_ENV: ${{ secrets.CHAOS_HOST_ENV }}
+          CHAOS_HOST_SSH_KEY: ${{ secrets.CHAOS_HOST_SSH_KEY }}
+        run: ci/auto-release.sh build
+
+      - name: Clean up
+        if: always()
+        run: ci/auto-release.sh cleanup

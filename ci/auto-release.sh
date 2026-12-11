@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Unattended releases, run by .github/workflows/auto-release.yml (see docs/auto-release.md).
+#   ci/auto-release.sh setup    write config.env from the CHAOS_CONFIG_ENV secret, install doctl
+#   ci/auto-release.sh check    build or not: new GrapheneOS stable release, retry/monthly limits
+#   ci/auto-release.sh build    fetch the private inputs from the bucket, build every device, publish
+#   ci/auto-release.sh cleanup  always: delete droplets this run left, close the host firewall,
+#                               save the logs to the bucket
+# The repo is public, so its Actions logs are too. Build output goes to logs/, which is copied
+# to the bucket's private ci/logs/<run id>/; the Actions log only says what happened.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# cleanup deletes config.env, the keys and every .state* directory: never on a real checkout.
+[[ ${GITHUB_ACTIONS:-} == true ]] || { echo "ci/auto-release.sh runs only in GitHub Actions" >&2; exit 2; }
+
+: "${GITHUB_OUTPUT:=/dev/null}" "${GITHUB_STEP_SUMMARY:=/dev/null}" "${RUNNER_TEMP:=/tmp}"
+RUN_ID=${GITHUB_RUN_ID:-local}
+MAX_TRIES=${MAX_TRIES:-2}           # automatic builds of one GrapheneOS release before giving up
+MAX_PER_MONTH=${MAX_PER_MONTH:-6}   # automatic builds started per calendar month
+DOCTL_VERSION=2.17.0
+DOCTL_SHA256=55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de
+START_FILE=$RUNNER_TEMP/chaos-ci-start   # epoch seconds when this run started creating droplets
+FW_FILE=$RUNNER_TEMP/chaos-ci-fw-ip      # runner IP allowed through the host firewall
+
+cfg() { # shellcheck disable=SC1091
+  source config.env; }
+w() {
+  AWS_ACCESS_KEY_ID=$WASABI_ACCESS_KEY AWS_SECRET_ACCESS_KEY=$WASABI_SECRET_KEY \
+    AWS_DEFAULT_REGION=$WASABI_REGION aws --endpoint-url "https://s3.$WASABI_REGION.wasabisys.com" "$@"
+}
+mask() { [[ -n ${1:-} ]] && echo "::add-mask::$1"; return 0; }
+out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+say() { echo "$*"; echo "$*" >> "$GITHUB_STEP_SUMMARY"; }
+# IPv4 addresses out of anything echoed from the build logs.
+scrub() { sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/x.x.x.x/g'; }
+
+setup() {
+  [[ -n ${CHAOS_CONFIG_ENV:-} ]] || { echo "::error::secret CHAOS_CONFIG_ENV is not set (run ci/setup.sh)"; exit 1; }
+  ( umask 077; printf '%s\n' "$CHAOS_CONFIG_ENV" > config.env )
+  cfg
+  mask "${DO_SELF_DESTRUCT_TOKEN:-}"; mask "${CF_TUNNEL_TOKEN:-}"
+  mask "${WASABI_ACCESS_KEY:-}"; mask "${WASABI_SECRET_KEY:-}"
+  if ! command -v doctl >/dev/null; then
+    local t=$RUNNER_TEMP/doctl.tgz
+    curl -fsSL -o "$t" \
+      "https://github.com/digitalocean/doctl/releases/download/v$DOCTL_VERSION/doctl-$DOCTL_VERSION-linux-amd64.tar.gz"
+    echo "$DOCTL_SHA256  $t" | sha256sum -c --quiet
+    sudo tar xzf "$t" -C /usr/local/bin doctl
+  fi
+  command -v rsync >/dev/null || sudo apt-get install -yq rsync
+}
+
+check() {
+  cfg
+  local w_out devs sig ledger month tries started d
+  w_out=$(./chaos watch)
+  echo "$w_out"
+  devs=$(sed -n 's/^build: *//p' <<<"$w_out")
+  if [[ $devs == none && ${FORCE:-0} != 1 ]]; then out build=no; return; fi
+
+  if [[ -n $(doctl compute droplet list --tag-name chaos-build --format ID --no-header) ]]; then
+    say "A ChaOS build is already running (droplets tagged chaos-build): not starting another."
+    out build=no; return
+  fi
+  # Every device is built, not only the ones with a new release: host sync publishes
+  # releases.json from this run's builds alone.
+  sig=$(for d in $DEVICES; do
+          printf '%s:%s ' "$d" "$(curl -fsS --retry 3 "https://releases.grapheneos.org/$d-stable" | awk '{print $1}')"
+        done)
+  sig=${sig% }
+  ledger=$(w s3 cp "s3://$WASABI_BUCKET/ci/ledger.tsv" - 2>/dev/null || true)
+  month=$(date -u +%Y-%m)
+  tries=$(awk -F'\t' -v s="$sig" '$3 == s' <<<"$ledger" | grep -c . || true)
+  started=$(awk -F'\t' -v m="$month" 'index($1, m) == 1' <<<"$ledger" | grep -c . || true)
+  if [[ ${FORCE:-0} != 1 ]]; then
+    if (( tries >= MAX_TRIES )); then
+      say "Not building: $tries automatic builds of this GrapheneOS release already ran and none was published. Run the workflow by hand with force to try again."
+      out build=no; return
+    fi
+    if (( started >= MAX_PER_MONTH )); then
+      say "Not building: $started automatic builds already started in $month (limit $MAX_PER_MONTH)."
+      out build=no; return
+    fi
+  fi
+  printf '%s%s\t%s\t%s\n' "${ledger:+$ledger$'\n'}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RUN_ID" "$sig" \
+    | w s3 cp --only-show-errors - "s3://$WASABI_BUCKET/ci/ledger.tsv"
+  say "Building $DEVICES on GrapheneOS $sig$([[ ${FORCE:-0} == 1 ]] && echo ' (started by hand with force)')."
+  out build=yes
+}
+
+build() {
+  cfg
+  [[ -n ${CHAOS_KEYS_PASSPHRASE:-} ]] || { echo "::error::secret CHAOS_KEYS_PASSPHRASE is not set"; exit 1; }
+  [[ -n ${DIGITALOCEAN_ACCESS_TOKEN:-} ]] || { echo "::error::secret DIGITALOCEAN_ACCESS_TOKEN is not set"; exit 1; }
+  # Private inputs that are not in git: the encrypted signing keys and the OEM APKs.
+  mkdir -p secrets logs
+  w s3 cp --only-show-errors "s3://$WASABI_BUCKET/ci/keys.tar.gz.enc" secrets/keys.tar.gz.enc
+  w s3 sync --only-show-errors "s3://$WASABI_BUCKET/ci/apps/" vendor/chaos/apps/ --exclude '*' --include '*.apk'
+  local d apk
+  for d in vendor/chaos/apps/*/; do
+    apk=$(jq -r .apk "$d/app.json")
+    [[ -f $d$apk ]] || { echo "::error::$d$apk is not in the bucket's ci/apps/ (run ci/setup.sh)"; exit 1; }
+  done
+
+  date -u +%s > "$START_FILE"
+  local t0 rc=0 hb
+  t0=$(date +%s)
+  ( while sleep 600; do echo "building: $(( ($(date +%s) - t0) / 60 )) min"; done ) & hb=$!
+  ./chaos build -y > logs/ci-build.log 2>&1 || rc=$?
+  kill "$hb" 2>/dev/null || true
+  grep -E '^(!!|error:)|: done$|done \|' logs/ci-build.log | scrub | tail -20 || true
+  if (( rc != 0 )); then
+    say "Build failed (exit $rc). Logs: s3://$WASABI_BUCKET/ci/logs/$RUN_ID/"
+    exit "$rc"
+  fi
+  publish
+}
+
+publish() {
+  [[ -n ${CHAOS_HOST_ENV:-} && -n ${CHAOS_HOST_SSH_KEY:-} ]] \
+    || { echo "::error::secrets CHAOS_HOST_ENV / CHAOS_HOST_SSH_KEY are not set"; exit 1; }
+  install -d -m 700 .state-host
+  ( umask 077
+    printf '%s\n' "$CHAOS_HOST_ENV" > .state-host/host.env
+    printf '%s\n' "$CHAOS_HOST_SSH_KEY" > .state-host/id_ed25519 )
+  # shellcheck disable=SC1091
+  source .state-host/host.env
+  mask "${HOST_IP:-}"
+  local ip; ip=$(curl -fsS4 https://api.ipify.org); mask "$ip"
+  doctl compute firewall add-rules "$HOST_FW_ID" --inbound-rules "protocol:tcp,ports:22,address:$ip/32"
+  echo "$ip" > "$FW_FILE"
+  if ! ./chaos host sync > logs/ci-publish.log 2>&1; then
+    tail -5 logs/ci-publish.log | scrub
+    say "Built, but publishing failed. Logs: s3://$WASABI_BUCKET/ci/logs/$RUN_ID/"
+    exit 1
+  fi
+  say "Published to ${UPDATE_URL}:"
+  jq -r '.devices | to_entries[] | "- \(.key): build \(.value.build), GrapheneOS \(.value.gos // "?")"' flasher/releases.json \
+    | while read -r l; do say "$l"; done
+}
+
+cleanup() {
+  [[ -f config.env ]] || return 0
+  cfg
+  if [[ -f $FW_FILE && -f .state-host/host.env ]]; then
+    # shellcheck disable=SC1091
+    source .state-host/host.env
+    doctl compute firewall remove-rules "$HOST_FW_ID" \
+      --inbound-rules "protocol:tcp,ports:22,address:$(cat "$FW_FILE")/32" || true
+  fi
+  # Each device run deletes its own droplet; this catches a cancelled or timed-out job, and a
+  # droplet kept after a failed download. Only droplets created since this run's build started.
+  if [[ -f $START_FILE ]]; then
+    local id
+    doctl compute droplet list --tag-name chaos-build -o json \
+      | jq -r --argjson s "$(( $(cat "$START_FILE") - 60 ))" \
+          '.[] | select((.created_at | fromdateiso8601) >= $s) | .id' \
+      | while read -r id; do
+          echo "deleting leftover build droplet $id"
+          doctl compute droplet delete -f "$id" || true
+        done
+  fi
+  if compgen -G 'logs/*' >/dev/null; then
+    w s3 cp --recursive --only-show-errors logs/ "s3://$WASABI_BUCKET/ci/logs/$RUN_ID/" || true
+    echo "logs: s3://$WASABI_BUCKET/ci/logs/$RUN_ID/"
+  fi
+  rm -rf config.env secrets/keys.tar.gz.enc .state-host .state .state-*
+}
+
+case ${1:-} in
+  setup|check|build|cleanup) "$1" ;;
+  *) echo "usage: ci/auto-release.sh setup|check|build|cleanup" >&2; exit 2 ;;
+esac

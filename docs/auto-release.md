@@ -1,0 +1,79 @@
+# Automatic releases
+
+`.github/workflows/auto-release.yml` builds, signs and publishes ChaOS for every device in
+`DEVICES` whenever GrapheneOS moves its stable channel. Nobody approves it.
+
+## What it does
+
+Every hour, at minute 23, a GitHub runner runs `./chaos watch`. For each device, it compares
+`releases.grapheneos.org/<device>-stable` with the GrapheneOS release that the published ChaOS
+build is based on (`"gos"` in `releases.json`). If either is newer, it runs
+`ci/auto-release.sh build`:
+
+1. It downloads the encrypted signing keys and the OEM APKs from the bucket's private `ci/` prefix.
+2. It runs `./chaos build -y`, one droplet per device, as on your own machine. Each run uploads
+   its zips straight to the bucket and deletes its droplet.
+3. It opens the host firewall to the runner's IP, runs `./chaos host sync`, then closes the
+   firewall again.
+4. It always deletes any droplet left from this run, for example after a cancelled or timed-out
+   job or a failed download. It also copies the logs to `ci/logs/<run id>/` in the bucket.
+
+The repository is public, so its Actions logs are public too. Build output therefore goes only
+to the bucket. The Actions log shows the decision, a few status lines (with IP addresses
+removed) and the published build numbers.
+
+## Limits
+
+| Limit | Default | Where |
+|---|---|---|
+| Automatic builds of one GrapheneOS release that did not publish | 2 | `MAX_TRIES` in `ci/auto-release.sh` |
+| Automatic builds started per calendar month | 6 | `MAX_PER_MONTH` |
+| Job time | 345 min | `timeout-minutes` in the workflow |
+| Droplet lifetime | `MAX_HOURS` | `config.env` (the self-destruct timer on each droplet) |
+
+The workflow does not start when any droplet tagged `chaos-build` exists, for example a build
+you started yourself. The attempts are recorded in `ci/ledger.tsv` in the bucket.
+
+A build of four devices costs about $17. GrapheneOS ships 2 to 4 stable releases a month.
+
+To build by hand: Actions, Auto release, Run workflow. Tick `force` to build without a new
+release; this ignores both limits.
+
+To stop it: Actions, Auto release, the three-dot menu, Disable workflow.
+
+GitHub pauses scheduled workflows in a public repository after 60 days without a commit. It
+sends an email before that happens, and you re-enable the workflow with one click.
+
+## Setup
+
+1. Create a DigitalOcean token with custom scopes (API, Generate New Token, Custom Scopes).
+   Give it everything `./chaos build` uses, and nothing more:
+   - `droplet`: create, read, delete
+   - `ssh_key`: create, read, delete
+   - `block_storage`: read, update (attaching the build cache volume)
+   - `block_storage_action`: create
+   - `tag`: create, read
+   - `firewall`: read, update (the host's SSH rule)
+   - `account`, `regions`, `sizes`, `image`, `snapshot`, `actions`: read
+2. On your own machine, run `ci/setup.sh` from the repository root. It creates the GitHub
+   environment `release` (deployments from `main` only) with the secrets. It asks for the
+   DigitalOcean token the first time. It also uploads the encrypted keys and the OEM APKs to `ci/`.
+3. Run `ci/setup.sh` again after you change `config.env`, the signing keys, the host or an OEM
+   APK. The workflow builds with what was uploaded last.
+
+## Security
+
+With this workflow on, anyone who can change the workflow on `main` or read the `release`
+environment's secrets can sign an OTA that your phones install. That means your GitHub account
+and any token with admin or `workflow` rights on this repository. Protect `main`, use 2FA, and
+do not give other people write access. To put a person back in the loop, add yourself as a
+required reviewer of the `release` environment (Settings, Environments, release). Each build
+then waits for your approval, and the secrets stay locked until you give it.
+
+## How phones download OTAs
+
+OTA zips (full and incremental) live in the bucket's public `ota/` prefix. The host only
+answers `/<device>-ota_update-<build>.zip` with a 302 redirect to the bucket. It does this only
+for published names, so the Updater still gets a 404 when it probes for an incremental that does
+not exist. No zip is stored on or sent from a DigitalOcean droplet. The host serves only the
+page, `releases.json` and the small Updater metadata files.

@@ -241,6 +241,9 @@ for tag in "${!TAG_DEVICES[@]}"; do
     [[ -d $rel ]] || { echo "expected release dir $rel missing" >&2; ls -R releases | head -50; exit 1; }
     mkdir -p "$OUT_REL/$BUILD_NUMBER"
     cp -a "$rel" "$OUT_REL/$BUILD_NUMBER/"
+    # The GrapheneOS release this build is based on: published in releases.json ("gos"), which
+    # ./chaos watch compares with GrapheneOS's current stable release.
+    echo "$tag" > "$OUT_REL/$BUILD_NUMBER/release-$dev-$BUILD_NUMBER/$dev-gos"
     cp -a releases/$BUILD_NUMBER/*-{stable,beta,testing} "$OUT_REL/$BUILD_NUMBER/" 2>/dev/null || true
     # Summary of the factory zip for the flasher, so ./chaos can publish it without downloading it.
     for fz in "$OUT_REL/$BUILD_NUMBER/release-$dev-$BUILD_NUMBER/$dev-factory-$BUILD_NUMBER.zip"; do

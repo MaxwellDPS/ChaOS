@@ -9,6 +9,12 @@ export DEBIAN_FRONTEND=noninteractive
 
 token=$(cat)
 [[ $token == eyJ* ]] || { echo "setup: no tunnel token on stdin" >&2; exit 1; }
+# Optional $1: public base URL of the bucket's ota/ prefix. OTA zips are then not stored here:
+# requests for a published one (marker file in /srv/chaos/ota) get a 302 to the bucket, so the
+# 2 GB downloads never pass through this droplet. Unpublished names stay 404, which the Updater
+# needs when it probes for an incremental OTA that does not exist.
+ota_base=${1:-}
+[[ -z $ota_base || $ota_base =~ ^https://[A-Za-z0-9./-]+/$ ]] || { echo "setup: bad OTA base URL" >&2; exit 1; }
 
 apt-get update -q
 apt-get install -yq nginx ufw unattended-upgrades curl gnupg
@@ -49,7 +55,20 @@ WantedBy=multi-user.target
 EOF
 
 # Web root
-install -d -m 755 /srv/chaos/www
+install -d -m 755 /srv/chaos/www /srv/chaos/ota
+if [[ -n $ota_base ]]; then
+  cat > /etc/nginx/chaos-ota.conf <<EOF
+# OTA zips: redirect to the bucket when published (marker in /srv/chaos/ota), else 404.
+location ~ ^/([a-z0-9]+-(?:ota_update|incremental)-[0-9-]+\\.zip)\$ {
+    set \$ota \$1;
+    if (!-f /srv/chaos/ota/\$ota) { return 404; }
+    add_header Cache-Control "no-cache" always;
+    return 302 ${ota_base}\$ota;
+}
+EOF
+else
+  echo "# OTA zips are served from /srv/chaos/www (no bucket configured)" > /etc/nginx/chaos-ota.conf
+fi
 [[ -f /srv/chaos/www/index.html ]] || echo '<!doctype html><title>ChaOS</title><p>ChaOS: nothing published yet.' \
   > /srv/chaos/www/index.html
 
@@ -69,7 +88,7 @@ server {
     add_header X-Frame-Options DENY always;
 
     # Updater metadata (<device>-stable/beta/testing) and the flasher's manifest: always fresh.
-    location ~ ^/[a-z0-9]+-(stable|beta|testing|alpha)$ {
+    location ~ ^/[a-z0-9]+-(stable|beta|testing|alpha)(-security-preview)?$ {
         default_type text/plain;
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options nosniff always;
@@ -84,6 +103,7 @@ server {
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options nosniff always;
     }
+    include /etc/nginx/chaos-ota.conf;
     # Build artifacts never change once published (the build number is in the name).
     location ~ \.zip(\.sig)?$ {
         add_header Cache-Control "public, max-age=31536000, immutable" always;

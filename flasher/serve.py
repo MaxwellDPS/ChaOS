@@ -150,6 +150,9 @@ def main():
         url = a.base_url + r["path"].name if (a.flat or a.base_url) else "releases/" + r["path"].relative_to(RELEASES).as_posix()
         devices[dev] = {"build": r["build"], "url": url, "size": size,
                         "fingerprint": fp, "steps": steps}
+        gos = r["path"].parent / f"{dev}-gos"   # GrapheneOS release the build is based on
+        if gos.is_file():
+            devices[dev]["gos"] = gos.read_text().strip()
         print(f"{dev}: build {r['build']}, {size / 1e9:.2f} GB, {steps} flash steps")
         print(f"  verified boot key: {fp}")
         for p in problems:

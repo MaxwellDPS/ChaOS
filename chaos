@@ -13,6 +13,7 @@ SNAP_PREFIX=chaos-src
 KEYS_ENC=$HERE/secrets/keys.tar.gz.enc
 
 die()  { echo "error: $*" >&2; exit 1; }
+fsize() { wc -c < "$1" | tr -d ' '; }   # file size in bytes (BSD and GNU stat differ)
 info() { echo "==> $*"; }
 
 # Settings that can be overridden per run from the environment, e.g.
@@ -177,17 +178,18 @@ direct_upload_enabled() {
      && -n ${WASABI_ACCESS_KEY:-} && -n ${WASABI_SECRET_KEY:-} ]]
 }
 
-# The droplet uploads its factory zips (+ .sig) to s3://bucket/factory/ and OTA zips to the
-# private s3://bucket/builds/<build>/, each through a one-off presigned PUT URL made here, so
+# The droplet uploads its factory zips (+ .sig) to s3://bucket/factory/ and its OTA zips (full
+# and incremental) to s3://bucket/ota/, each through a one-off presigned PUT URL made here, so
 # the droplet never holds Wasabi credentials and the zips never pass through this machine.
+# Both prefixes are public-read: phones download OTAs from the bucket (the host redirects).
 upload_from_droplet() {
   local list lines line f size name key url have
-  list=$(rsh 'cd /build/releases && find . -type f \( -name "*-factory-*.zip" -o -name "*-factory-*.zip.sig" -o -name "*-ota_update-*.zip" \) -printf "%P\t%s\n"') || return 1
+  list=$(rsh 'cd /build/releases && find . -type f \( -name "*-factory-*.zip" -o -name "*-factory-*.zip.sig" -o -name "*-ota_update-*.zip" -o -name "*-incremental-*.zip" \) -printf "%P\t%s\n"') || return 1
   [[ -n $list ]] || { echo "no release zips on the droplet" >&2; return 1; }
   lines=(); while IFS= read -r line; do lines+=("$line"); done <<<"$list"   # (bash 3.2: no mapfile)
   for line in "${lines[@]}"; do
     f=${line%%$'\t'*}; size=${line##*$'\t'}; name=$(basename "$f")
-    case $name in *-factory-*) key=factory/$name ;; *) key=builds/${f%%/*}/$name ;; esac
+    case $name in *-factory-*) key=factory/$name ;; *) key=ota/$name ;; esac
     have=$(wasabi s3api head-object --bucket "$WASABI_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null </dev/null || true)
     if [[ $have == "$size" ]]; then info "wasabi: $key already uploaded"; continue; fi
     info "wasabi: droplet uploading $key ($((size / 1000000)) MB)"
@@ -212,7 +214,7 @@ fetch() {
     upload_from_droplet || { echo "direct upload failed" >&2; return 1; }
     # Only metadata comes here; target_files (incremental OTA input) stays on the droplet/cache.
     skip+=(--exclude '*-factory-*.zip' --exclude '*-factory-*.zip.sig' --exclude '*-ota_update-*.zip' \
-           --exclude '*target_files*.zip')
+           --exclude '*-incremental-*.zip' --exclude '*target_files*.zip')
   else
     local need free
     need=$(rsh "du -sk --exclude='*-img-*.zip' --exclude='*-install-*.zip*' /build/releases | cut -f1") || return 1
@@ -629,6 +631,32 @@ watch_build() {
 }
 
 
+# ---------------------------------------------------------------- watch (automatic releases)
+# Which devices need a new build: GrapheneOS's current stable release for each device vs the
+# release the published ChaOS build is based on ("gos" in releases.json). Entries published
+# before "gos" existed fall back to the build number, which is later than the release it was
+# built from. Prints one line per device, then "build: <devices>" or "build: none".
+# .github/workflows/auto-release.yml runs this every hour.
+cmd_watch() {
+  load_config
+  local url pub dev up have need=""
+  url=${UPDATE_URL%/}/releases.json
+  pub=$(curl -fsS --retry 3 -m 30 "$url") || die "can't read $url"
+  for dev in $DEVICES; do
+    up=$(curl -fsS --retry 3 -m 30 "https://releases.grapheneos.org/$dev-stable" | awk '{print $1}')
+    [[ $up =~ ^[0-9]{10}$ ]] || die "bad GrapheneOS stable release for $dev: '$up'"
+    have=$(jq -r --arg d "$dev" '.devices[$d].gos // .devices[$d].build // ""' <<<"$pub")
+    if [[ -z $have ]]; then
+      echo "$dev: not published yet (GrapheneOS stable $up)"; need+=" $dev"
+    elif [[ $up > $have ]]; then
+      echo "$dev: GrapheneOS $up is newer than $have"; need+=" $dev"
+    else
+      echo "$dev: up to date (GrapheneOS stable $up, published build based on $have)"
+    fi
+  done
+  echo "build:${need:- none}"
+}
+
 # ---------------------------------------------------------------- source snapshot
 # Cheap droplet: tools + synced source (.repo only), powered off, snapshotted, deleted.
 cmd_snapshot() {
@@ -874,7 +902,12 @@ host_up() {
   fi
   hrsync -q host/setup.sh "root@$HOST_IP:/root/setup.sh"
   info "installing nginx (loopback only), cloudflared, ufw"
-  printf '%s' "$CF_TUNNEL_TOKEN" | hsh 'bash /root/setup.sh' 2>&1 | tail -8
+  local ota_base=
+  if [[ -n ${WASABI_BUCKET:-} ]]; then
+    ota_base="https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/ota/"
+    wasabi_public_read
+  fi
+  printf '%s' "$CF_TUNNEL_TOKEN" | hsh "bash /root/setup.sh $ota_base" 2>&1 | tail -8
   host_sync
 }
 
@@ -895,6 +928,21 @@ wasabi() {
   AWS_ACCESS_KEY_ID=$WASABI_ACCESS_KEY AWS_SECRET_ACCESS_KEY=$WASABI_SECRET_KEY \
     AWS_DEFAULT_REGION=$WASABI_REGION aws --endpoint-url "https://s3.$WASABI_REGION.wasabisys.com" "$@"
 }
+# Bucket policy: anyone may GET factory/* (web flasher) and ota/* (phones' Updater, via the
+# host's redirect). Everything else (ci/, the old builds/) stays private.
+wasabi_public_read() {
+  local want
+  want=$(jq -cn --arg b "$WASABI_BUCKET" '{Version: "2012-10-17", Statement: [
+    {Sid: "PublicReadFactoryImages", Effect: "Allow", Principal: {AWS: "*"}, Action: "s3:GetObject",
+     Resource: "arn:aws:s3:::\($b)/factory/*"},
+    {Sid: "PublicReadOtaUpdates", Effect: "Allow", Principal: {AWS: "*"}, Action: "s3:GetObject",
+     Resource: "arn:aws:s3:::\($b)/ota/*"}]}')
+  if [[ $(wasabi s3api get-bucket-policy --bucket "$WASABI_BUCKET" --query Policy --output text 2>/dev/null \
+          | jq -cS . 2>/dev/null) != "$(jq -cS . <<<"$want")" ]]; then
+    info "wasabi: bucket policy: public read on factory/* and ota/*"
+    wasabi s3api put-bucket-policy --bucket "$WASABI_BUCKET" --policy "$want" || die "could not set the bucket policy"
+  fi
+}
 host_sync() {
   host_load
   [[ -n ${HOST_IP:-} ]] || die "no host yet: ./chaos host up"
@@ -909,7 +957,8 @@ host_sync() {
   local stage files=() dev rel b
   stage=$(mktemp -d); trap 'rm -rf "${stage:-}"; trap - RETURN' RETURN
   cp -R flasher/index.html flasher/app.mjs flasher/vendor flasher/releases.json "$stage/"
-  local factory=() factory_remote=() ota_remote=()
+  local factory=() factory_remote=() ota=() ota_local=() ota_base=
+  [[ -n $base ]] && ota_base="https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/ota/"
   for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
     b=$(jq -r --arg d "$dev" '.devices[$d].build' flasher/releases.json)
     rel=$(ls -d releases/*/release-"$dev"-"$b" | head -1)
@@ -920,17 +969,23 @@ host_sync() {
         factory_remote+=("factory/$(basename "$f")")   # uploaded by the build droplet
       fi
     done
-    for f in "$rel/$dev-ota_update-$b.zip" "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
-      if [[ -f $f ]]; then files+=("$f")
-      elif [[ $f == *-ota_update-* && -n $base ]]; then ota_remote+=("builds/$b/$(basename "$f")")
+    # OTA zips (full + incremental). With a bucket they are served from its public ota/ prefix
+    # (the host only redirects); without one they are uploaded to the host.
+    for f in "$rel/$dev-ota_update-$b.zip" "$rel"/"$dev"-incremental-*-"$b".zip; do
+      [[ -f $f || $f == *-ota_update-* ]] || continue
+      if [[ -n $base ]]; then
+        ota+=("$(basename "$f")"); [[ -f $f ]] && ota_local+=("$f")
+      elif [[ -f $f ]]; then files+=("$f")
       fi
+    done
+    for f in "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
+      [[ -f $f ]] && files+=("$f")
       # Updater with "Security preview" on asks for <dev>-<channel>-security-preview; ChaOS has
       # one build stream, so serve the same build there (channel field must match the request).
       if [[ $f != *.zip && -f $f ]]; then
         awk '{ $4 = $4 "-security-preview"; print }' "$f" > "$stage/$(basename "$f")-security-preview"
       fi
     done
-    ls "$rel"/"$dev"-incremental-*-"$b".zip >/dev/null 2>&1 && files+=("$rel"/"$dev"-incremental-*-"$b".zip)
   done
   if [[ -n $base ]]; then
     # Upload first, so releases.json never points at a missing object; then prune old builds.
@@ -938,15 +993,15 @@ host_sync() {
     have=$(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix factory/ \
              --query 'Contents[].[Key,Size]' --output text 2>/dev/null || true)
     for f in ${factory[@]+"${factory[@]}"}; do
-      if grep -qxF "factory/$(basename "$f")	$(stat -f %z "$f")" <<<"$have"; then
+      if grep -qxF "factory/$(basename "$f")	$(fsize "$f")" <<<"$have"; then
         info "wasabi: $(basename "$f") already uploaded"
       else
-        info "wasabi: uploading $(basename "$f") ($(( $(stat -f %z "$f") / 1000000 )) MB)"
+        info "wasabi: uploading $(basename "$f") ($(( $(fsize "$f") / 1000000 )) MB)"
         wasabi s3 cp --only-show-errors "$f" "s3://$WASABI_BUCKET/factory/$(basename "$f")" || die "wasabi upload failed"
       fi
     done
     for key in ${factory_remote[@]+"${factory_remote[@]}"}; do
-      grep -qE "^$key[[:space:]]" <<<"$have" || die "wasabi: $key is missing (the droplet upload did not finish)"
+      grep -qE "^${key}[[:space:]]" <<<"$have" || die "wasabi: $key is missing (the droplet upload did not finish)"
       info "wasabi: $(basename "$key") uploaded by the build droplet"
     done
     want=$(for f in ${factory[@]+"${factory[@]}"}; do echo "factory/$(basename "$f")"; done
@@ -955,17 +1010,44 @@ host_sync() {
       [[ -n $key && $key != None ]] || continue
       grep -qxF "$key" <<<"$want" || { info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
     done <<<"$have"
-    # OTA zips the droplets put in builds/<build>/: keep only the ones published now.
-    have=$(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix builds/ \
-             --query 'Contents[].[Key]' --output text 2>/dev/null || true)
-    for key in ${ota_remote[@]+"${ota_remote[@]}"}; do
-      grep -qxF "$key" <<<"$have" || die "wasabi: $key is missing (the droplet upload did not finish)"
+    # OTA zips in ota/: upload local ones, pick up incrementals the droplets uploaded, and move
+    # any still in the old private builds/<build>/ layout (server-side copy, no download).
+    local otahave name key dev2
+    otahave=$(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix ota/ \
+                --query 'Contents[].[Key,Size]' --output text 2>/dev/null || true)
+    for f in ${ota_local[@]+"${ota_local[@]}"}; do
+      name=$(basename "$f")
+      if grep -qxF "ota/$name	$(fsize "$f")" <<<"$otahave"; then info "wasabi: $name already uploaded"
+      else
+        info "wasabi: uploading $name ($(( $(fsize "$f") / 1000000 )) MB)"
+        wasabi s3 cp --only-show-errors "$f" "s3://$WASABI_BUCKET/ota/$name" || die "wasabi upload failed"
+      fi
     done
-    while read -r key; do
-      [[ -n $key && $key != None ]] || continue
-      printf '%s\n' ${ota_remote[@]+"${ota_remote[@]}"} | grep -qxF "$key" \
-        || { info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
-    done <<<"$have"
+    for dev2 in $(jq -r '.devices | keys[]' flasher/releases.json); do
+      b=$(jq -r --arg d "$dev2" '.devices[$d].build' flasher/releases.json)
+      while read -r key _; do
+        name=${key#ota/}
+        [[ $name =~ ^$dev2-incremental-[0-9]+-$b\.zip$ ]] || continue
+        printf '%s\n' ${ota[@]+"${ota[@]}"} | grep -qxF "$name" || ota+=("$name")
+      done <<<"$otahave"
+    done
+    for name in ${ota[@]+"${ota[@]}"}; do
+      grep -qE "^ota/${name}[[:space:]]" <<<"$otahave" && continue
+      b=$(sed -E 's/.*-([0-9]+)\.zip$/\1/' <<<"$name")
+      if wasabi s3api head-object --bucket "$WASABI_BUCKET" --key "builds/$b/$name" >/dev/null 2>&1; then
+        info "wasabi: moving builds/$b/$name to ota/"
+        wasabi s3 cp --only-show-errors "s3://$WASABI_BUCKET/builds/$b/$name" "s3://$WASABI_BUCKET/ota/$name" \
+          || die "wasabi copy failed"
+      else
+        die "wasabi: ota/$name is missing (the droplet upload did not finish)"
+      fi
+    done
+    for name in ${ota[@]+"${ota[@]}"}; do
+      curl -sfI -o /dev/null "$ota_base$name" \
+        || die "wasabi: $ota_base$name is not publicly readable (bucket policy needs s3:GetObject on ota/*)"
+    done
+    hsh "grep -q 'return 302' /etc/nginx/chaos-ota.conf 2>/dev/null" \
+      || die "the host has no OTA redirect yet: run ./chaos host up (re-runs its setup)"
     for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
       local url; url=$(jq -r --arg d "$dev" '.devices[$d].url' flasher/releases.json)
       curl -sfI -H "Origin: https://${HOST_DOMAIN:-localhost}" "$url" | grep -qi '^access-control-allow-origin' \
@@ -975,28 +1057,32 @@ host_sync() {
   # Order matters on a small disk: prune zips of older builds first, then upload the new zips,
   # and only then the Updater metadata + releases.json that point at them. (During the upload,
   # the old metadata points at deleted files, so updates/installs 404 until it finishes.)
+  # With a bucket no zip is stored on the host: it only redirects published OTA names.
   local keep zips=() meta=() f
-  keep=$(for f in "${files[@]}"; do basename "$f"; done
-         for f in ${ota_remote[@]+"${ota_remote[@]}"}; do basename "$f"; done)
-  keep=$(tr '\n' ' ' <<<"$keep")
-  for f in "${files[@]}"; do [[ $f == *.zip || $f == *.zip.sig ]] && zips+=("$f") || meta+=("$f"); done
-  hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing old \$z\"; rm -f -- \"\$z\";; esac; done"
+  keep=$(for f in ${files[@]+"${files[@]}"}; do basename "$f"; done | tr '\n' ' ')
+  for f in ${files[@]+"${files[@]}"}; do [[ $f == *.zip || $f == *.zip.sig ]] && zips+=("$f") || meta+=("$f"); done
+  hsh "cd /srv/chaos/www && for z in *.zip *.zip.sig; do [[ -e \$z ]] || continue; case ' $keep ' in *\" \$z \"*) ;; *) echo \"removing \$z\"; rm -f -- \"\$z\";; esac; done"
   info "uploading ${#zips[@]} release zips to the host (unchanged files are skipped)"
   ((${#zips[@]})) && hrsync -a --partial --progress "${zips[@]}" "root@$HOST_IP:/srv/chaos/www/"
-  # OTA zips that only exist in Wasabi: the host downloads them itself through a short-lived
-  # presigned GET URL (the bucket's builds/ prefix is private).
-  local key name size url
-  for key in ${ota_remote[@]+"${ota_remote[@]}"}; do
-    name=$(basename "$key")
-    size=$(wasabi s3api head-object --bucket "$WASABI_BUCKET" --key "$key" --query ContentLength --output text)
-    url=$(wasabi s3 presign "s3://$WASABI_BUCKET/$key" --expires-in 3600)
-    info "host: fetching $name from Wasabi ($((size / 1000000)) MB)"
-    hsh "cd /srv/chaos/www && if [ \"\$(stat -c %s '$name' 2>/dev/null)\" = '$size' ]; then echo '$name already on the host'; \
-         else curl -fsS --retry 3 -o '$name.part' '$url' && [ \"\$(stat -c %s '$name.part')\" = '$size' ] && mv '$name.part' '$name'; fi" \
-      || die "host could not download $name from Wasabi"
-  done
+  if ((${#ota[@]})); then
+    info "host: redirecting ${#ota[@]} OTA zips to $ota_base"
+    hsh "mkdir -p /srv/chaos/ota && cd /srv/chaos/ota && touch -- ${ota[*]}"
+  fi
   hrsync -a "${meta[@]}" "$stage/" "root@$HOST_IP:/srv/chaos/www/"
   hsh "chown -R root:root /srv/chaos/www; chmod -R a+rX,go-w /srv/chaos/www; df -h /srv | tail -1"
+  if [[ -n $base ]]; then
+    # Now that the metadata points at the new builds: drop old redirects and old OTA objects.
+    local list; list=" ${ota[*]-} "
+    hsh "cd /srv/chaos/ota 2>/dev/null && for m in *; do [[ -e \$m ]] || continue; case '$list' in *\" \$m \"*) ;; *) rm -f -- \"\$m\";; esac; done"
+    while read -r key _; do
+      [[ -n $key && $key != None ]] || continue
+      [[ $list == *" ${key#ota/} "* ]] || { info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
+    done <<<"$otahave"
+    while read -r key; do   # the old private builds/<build>/ layout
+      [[ -n $key && $key != None ]] || continue
+      info "wasabi: removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"
+    done < <(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix builds/ --query 'Contents[].[Key]' --output text 2>/dev/null || true)
+  fi
   [[ -n $HOST_DOMAIN ]] && info "published: https://$HOST_DOMAIN/"
 }
 
@@ -1068,6 +1154,7 @@ build:
   logs            follow the remote build log
   ssh             shell on the build droplet
   fetch           download releases (+ new keys) from the droplet
+  watch           which devices have a newer GrapheneOS stable release than the published build
   teardown        delete this run's droplet and ssh key
   nuke            delete ALL $TAG droplets and keys (orphan cleanup)
 EOF
@@ -1096,6 +1183,7 @@ case $cmd in
   ssh)      load_run; # shellcheck disable=SC2046
             exec ssh $(ssh_opts) -t "root@$DROPLET_IP" 'tmux attach -t build 2>/dev/null || bash -l' ;;
   fetch)    need_doctl; load_config; fetch ;;
+  watch)    cmd_watch ;;
   host)     cmd_host "$@" ;;
   teardown) need_doctl; teardown ;;
   nuke)     cmd_nuke ;;
