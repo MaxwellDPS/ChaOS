@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Switch for Google's modem diagnostic-monitor daemon (vendor service DM-daemon, /vendor/bin/dmd).
 #
-# dmd reads the Shannon diagnostic node /dev/umts_dm0. While it runs, an SDM client such as
-# Flock-You gets end-of-stream right after starting a session. This adds init triggers on
-# persist.chaos.dmd (settable by adb shell and by platform-signed apps):
+# dmd holds the Shannon diagnostic node /dev/umts_dm0. vendor/chaos/init/chaos_dmd.rc (on
+# /product) has the init triggers on persist.chaos.dmd (settable by adb shell and platform apps):
 #   setprop persist.chaos.dmd 0   -> stop DM-daemon now and after every boot
 #   setprop persist.chaos.dmd 1   -> start it again (stock behaviour)
 # DMD=0 at build time makes the service start disabled, so only persist.chaos.dmd=1 starts it.
@@ -38,18 +37,9 @@ assert n == 1
 open(p, "w").write(s)
 EOF
 fi
-cat >> "$RC" <<EOF
+# The persist.chaos.dmd triggers live in vendor/chaos/init/chaos_dmd.rc on /product (vendor
+# init files may not trigger on a system-side property; init rejected them there).
 
-$MARK (persist.chaos.dmd: 0 = stopped, 1 = running; remote/dmd.sh)
-on property:persist.chaos.dmd=0
-    stop DM-daemon
-
-on property:persist.chaos.dmd=1
-    start DM-daemon
-
-on property:sys.boot_completed=1 && property:persist.chaos.dmd=0
-    stop DM-daemon
-EOF
 P=$TREE/vendor/chaos/sepolicy/common
 APP_DOMS=()
 while IFS= read -r d; do APP_DOMS+=("$d"); done < <(

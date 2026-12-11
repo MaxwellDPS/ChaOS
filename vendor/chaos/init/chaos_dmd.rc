@@ -1,0 +1,14 @@
+# ChaOS: switch for Google's modem diagnostic daemon (vendor service DM-daemon), see remote/dmd.sh.
+#   setprop persist.chaos.dmd 0   -> stop DM-daemon now and after every boot
+#   setprop persist.chaos.dmd 1   -> start it again (stock behaviour)
+# Lives on /product: vendor init files can't trigger on persist.chaos.dmd (an unexported,
+# system-side property), so these triggers are rejected there. Harmless on devices without
+# DM-daemon (init logs "service not found").
+on property:persist.chaos.dmd=0
+    stop DM-daemon
+
+on property:persist.chaos.dmd=1
+    start DM-daemon
+
+on property:sys.boot_completed=1 && property:persist.chaos.dmd=0
+    stop DM-daemon
