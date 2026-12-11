@@ -87,6 +87,7 @@ Feed alerts are acknowledged per device, so the alert console can show which pho
 
 - `BIND_CELL_BROADCAST_SERVICE`: a signature permission, granted because the APK is platform-signed and on /product. It is **not** granted to a sideloaded copy (Android denies signature permissions to non-system platform-signed apps).
 - `INTERNET`, `ACCESS_NETWORK_STATE`, `WAKE_LOCK`: normal permissions.
+- `ACCESS_LOCAL_NETWORK`: the app targets Android 17, which blocks connections to LAN hosts (e.g. a feed at 192.168.x.x) without it; sockets just time out. Pre-granted by the same default-permissions file.
 - `READ_CELL_BROADCASTS`: dangerous and hard-restricted. It's pre-granted by `/product/etc/default-permissions/default-permissions-com.chaos.wea.xml`; system apps are exempt from the restriction. It's only used to read CBS history for display confirmation.
 - Not privileged, so no privapp-permissions XML is needed.
 - SELinux: none needed. The app runs as `platform_app`. Binder to `network_stack` is covered by `binder_call(appdomain, appdomain)`, and `platform_app` is in `net_domain`.
