@@ -1,6 +1,6 @@
 # ChaOS WEA (`ChaOS_Wea`, `com.chaos.wea`)
 
-**System → ChaOS → WEA Alerts.** Lets you raise wireless emergency alerts (WEA/CMAS/ETWS) through the phone's real cell broadcast stack, either from a test menu or from a remote HTTPS/WSS feed. There's no launcher icon. Built only with `WEA=1` (see `remote/wea.sh`). It's a novelty/test feature, not a production alerting system.
+**System → ChaOS → WEA Alerts.** Lets you raise wireless emergency alerts (WEA/CMAS/ETWS) through the phone's real cell broadcast stack, either from a test menu or from a remote HTTP(S)/WS(S) feed. There's no launcher icon. Built only with `WEA=1` (see `remote/wea.sh`). It's a novelty/test feature, not a production alerting system.
 
 ## Settings
 
@@ -9,8 +9,8 @@ System
 └── ChaOS                         (hub, remote/quake_settings.sh: com.android.settings.chaos.ChaosSettingsFragment)
     └── WEA Alerts                (explicit MAIN intent to com.chaos.wea/.WeaSettingsActivity)
         ├── Monitor feed          switch, default OFF
-        ├── Feed URL              https://… (polled JSON) or wss://… (WebSocket)
-        ├── Poll interval         1/5/15/30 min (HTTPS only)
+        ├── Feed URL              http(s)://… (polled JSON) or ws(s)://… (WebSocket)
+        ├── Poll interval         1/5/15/30 min (HTTP(S) only)
         ├── Alert types from feed submenu: one switch per type, all default OFF
         ├── Status / Signing keys / Payload format
         └── Test alerts           submenu: type, message, SIM slot, ETWS primary, UCS2, Send
@@ -34,7 +34,9 @@ The PDU builder is `CbPdu`: UMTS format, GSM 7-bit or UCS2, up to 15 pages, or a
 
 ## Feed payload
 
-HTTPS is polled and must return one alert or `{"alerts":[alert, …]}`. On WSS, each text message is the same JSON.
+An `http(s)://` URL is polled and must return one alert or `{"alerts":[alert, …]}`. On `ws(s)://`, each text message is the same JSON.
+
+No real certificate is needed: plain `http://`/`ws://` are allowed (`res/xml/network_security_config.xml`), and `https://`/`wss://` trust user-installed CAs too, so a self-signed server works once its CA is installed on the phone (Settings → Security → Encryption & credentials → Install a certificate → CA certificate). Hostnames are still verified for TLS.
 
 ```json
 {"id":"2026-12-10-001", "class":"extreme", "body":"Text shown in the alert",
@@ -57,8 +59,8 @@ HTTPS is polled and must return one alert or `{"alerts":[alert, …]}`. On WSS, 
 
 - The process is persistent (`android:persistent`, system app). It starts after the owner unlocks and stays up, with no foreground notification.
 - The app is on the Doze power-save allowlist (`/product/etc/sysconfig/chaos-wea.xml`), so the feed keeps network access in Doze.
-- **HTTPS**: an inexact `setAndAllowWhileIdle` alarm at the chosen interval. Each poll holds a wakelock for ≤60 s and uses ETag/304. Doze may stretch the interval.
-- **WSS**: one held TLS socket and no wakelock while idle. Incoming frames wake the CPU, and each message is handled under a 30 s wakelock. A 10-min while-idle alarm sends a ping and reconnects if nothing has arrived for 21 min. Reconnects back off from 5 s to 5 min; a new default network retries immediately.
+- **HTTP(S)**: an inexact `setAndAllowWhileIdle` alarm at the chosen interval. Each poll holds a wakelock for ≤60 s and uses ETag/304. Doze may stretch the interval.
+- **WS(S)**: one held socket and no wakelock while idle. Incoming frames wake the CPU, and each message is handled under a 30 s wakelock. A 10-min while-idle alarm sends a ping and reconnects if nothing has arrived for 21 min. Reconnects back off from 5 s to 5 min; a new default network retries immediately.
 - With the monitor off, nothing is scheduled and no socket is open.
 
 ## Permissions / SELinux

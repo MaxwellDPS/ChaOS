@@ -170,7 +170,7 @@ dwell_ms=500" > cap.pcap`, then open cap.pcap in Wireshark. Daemon log: `adb log
 
 `vendor/chaos/wea` adds **System → ChaOS → WEA Alerts** (`ChaOS_Wea`, `com.chaos.wea`, no launcher
 icon). A **Test alerts** submenu raises WEA/CMAS/ETWS alerts through the phone's real cell broadcast
-stack, and an optional **feed monitor** polls an `https://` JSON URL or holds a `wss://` socket and
+stack, and an optional **feed monitor** polls an `http(s)://` JSON URL or holds a `ws(s)://` socket and
 raises alerts from it. The monitor is off by default, and so is every per-type feed switch.
 Novelty/test feature. Platform-signed system app: a sideloaded copy can't get
 `BIND_CELL_BROADCAST_SERVICE`, so it only works when built in.

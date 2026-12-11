@@ -9,10 +9,10 @@
     <string name="feed_enabled">Monitor feed</string>
     <string name="feed_enabled_summary">Raise wireless emergency alerts from signed messages on the feed</string>
     <string name="feed_url">Feed URL</string>
-    <string name="feed_url_hint">https://… (poll JSON) or wss://… (WebSocket)</string>
+    <string name="feed_url_hint">http(s)://… (poll JSON) or ws(s)://… (WebSocket). Self-signed https/wss needs its CA installed on the phone.</string>
     <string name="feed_url_unset">Not set</string>
     <string name="poll_interval">Poll interval</string>
-    <string name="poll_interval_summary">HTTPS feeds only. In Doze, polls run less often.</string>
+    <string name="poll_interval_summary">HTTP(S) feeds only. In Doze, polls run less often.</string>
     <string name="feed_types">Alert types from feed</string>
     <string name="feed_types_none">None allowed. Feed alerts are ignored.</string>
     <string name="feed_types_some">%1$d of %2$d allowed</string>
@@ -42,5 +42,5 @@
     <string name="test_result">Last result</string>
     <string name="send">Send</string>
 
-    <string name="payload_format_text">An HTTPS URL is polled and must return one alert or {"alerts":[alert, …]}. A WSS URL receives the same JSON, one per text message.\n\nAlert:\n{"id":"unique", "class":"extreme", "body":"text", "slot":0 (optional), "etws_primary":false (optional), "issued":&lt;unix s, optional&gt;, "expires":&lt;unix s, optional&gt;}\n\nclass: presidential, extreme, severe, amber, rmt, exercise, public_safety, state_local_test, etws_earthquake, etws_tsunami, etws_earthquake_tsunami, etws_test, etws_other.\n\nEach id fires once (remembered 24 h). Ignored: types not allowed under Alert types from feed, issued more than 10 min ago or 5 min ahead, expired, more than 6 alerts in 10 min.\n\nOptional signing: builds with WEA_FEED_PUBKEY only accept {"v":1, "payload":"&lt;base64url alert JSON&gt;", "sig":"&lt;base64url ECDSA P-256/SHA-256 DER&gt;"}.\n\nTool: vendor/chaos/wea/tools/wea_feed.py</string>
+    <string name="payload_format_text">An http(s) URL is polled and must return one alert or {"alerts":[alert, …]}. A ws(s) URL receives the same JSON, one per text message.\n\nAlert:\n{"id":"unique", "class":"extreme", "body":"text", "slot":0 (optional), "etws_primary":false (optional), "issued":&lt;unix s, optional&gt;, "expires":&lt;unix s, optional&gt;}\n\nclass: presidential, extreme, severe, amber, rmt, exercise, public_safety, state_local_test, etws_earthquake, etws_tsunami, etws_earthquake_tsunami, etws_test, etws_other.\n\nEach id fires once (remembered 24 h). Ignored: types not allowed under Alert types from feed, issued more than 10 min ago or 5 min ahead, expired, more than 6 alerts in 10 min.\n\nOptional signing: builds with WEA_FEED_PUBKEY only accept {"v":1, "payload":"&lt;base64url alert JSON&gt;", "sig":"&lt;base64url ECDSA P-256/SHA-256 DER&gt;"}.\n\nTool: vendor/chaos/wea/tools/wea_feed.py</string>
 </resources>

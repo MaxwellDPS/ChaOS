@@ -20,7 +20,8 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Minimal RFC 6455 client for wss:// only: TLS with hostname verification, text messages
+ * Minimal RFC 6455 client for ws:// and wss:// (TLS with hostname verification; trust anchors
+ * from the app's network security config: system + user CAs), text messages
  * (fragmented or not), ping/pong, close. Blocking; run {@link #readLoop} on its own thread.
  * No extensions or subprotocols.
  */
@@ -33,12 +34,12 @@ final class WsClient {
     private static final String GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final SecureRandom RNG = new SecureRandom();
 
-    private final SSLSocket socket;
+    private final Socket socket;
     private final InputStream in;
     private final OutputStream out;
     private volatile long lastRxMillis;
 
-    private WsClient(SSLSocket s) throws IOException {
+    private WsClient(Socket s) throws IOException {
         socket = s;
         in = s.getInputStream();
         out = s.getOutputStream();
@@ -46,31 +47,37 @@ final class WsClient {
     }
 
     static WsClient connect(URI uri, int timeoutMs) throws IOException {
-        if (!"wss".equalsIgnoreCase(uri.getScheme())) throw new IOException("only wss:// is allowed");
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        boolean secure = scheme.equals("wss");
+        if (!secure && !scheme.equals("ws")) throw new IOException("URL must be ws:// or wss://");
         String host = uri.getHost();
         if (host == null) throw new IOException("no host in URL");
-        int port = uri.getPort() > 0 ? uri.getPort() : 443;
+        int port = uri.getPort() > 0 ? uri.getPort() : (secure ? 443 : 80);
 
         Socket s = new Socket();
         try {
             s.connect(new InetSocketAddress(host, port), timeoutMs);
             s.setSoTimeout(timeoutMs);
-            // Layer TLS over the connected socket, with the host name for SNI and verification.
-            SSLSocket tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
-                    .createSocket(s, host, port, true);
-            SSLParameters params = tls.getSSLParameters();
-            params.setEndpointIdentificationAlgorithm("HTTPS");
-            tls.setSSLParameters(params);
-            tls.setSoTimeout(timeoutMs);
-            tls.startHandshake();
-            if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.getSession())) {
-                tls.close();
-                throw new IOException("TLS hostname mismatch for " + host);
+            Socket conn = s;
+            if (secure) {
+                // Layer TLS over the connected socket, with the host name for SNI and verification.
+                SSLSocket tls = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
+                        .createSocket(s, host, port, true);
+                SSLParameters params = tls.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                tls.setSSLParameters(params);
+                tls.setSoTimeout(timeoutMs);
+                tls.startHandshake();
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.getSession())) {
+                    tls.close();
+                    throw new IOException("TLS hostname mismatch for " + host);
+                }
+                conn = tls;
             }
-            WsClient c = new WsClient(tls);
-            c.handshake(uri, host, port);
-            tls.setSoTimeout(0);   // liveness is checked by FeedMonitor's watchdog
-            tls.setKeepAlive(true);
+            WsClient c = new WsClient(conn);
+            c.handshake(uri, host, port, secure ? 443 : 80);
+            conn.setSoTimeout(0);   // liveness is checked by FeedMonitor's watchdog
+            conn.setKeepAlive(true);
             return c;
         } catch (IOException | RuntimeException e) {
             try { s.close(); } catch (IOException ignored) {}
@@ -78,14 +85,14 @@ final class WsClient {
         }
     }
 
-    private void handshake(URI uri, String host, int port) throws IOException {
+    private void handshake(URI uri, String host, int port, int defaultPort) throws IOException {
         byte[] nonce = new byte[16];
         RNG.nextBytes(nonce);
         String key = Base64.getEncoder().encodeToString(nonce);
         String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
         if (uri.getRawQuery() != null) path += "?" + uri.getRawQuery();
         String req = "GET " + path + " HTTP/1.1\r\n"
-                + "Host: " + host + (port == 443 ? "" : ":" + port) + "\r\n"
+                + "Host: " + host + (port == defaultPort ? "" : ":" + port) + "\r\n"
                 + "Upgrade: websocket\r\n"
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + key + "\r\n"

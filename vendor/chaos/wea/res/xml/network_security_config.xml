@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Feed connections: plain http/ws allowed (novelty feature, LAN servers), and https/wss
+     trust user-installed CAs as well as system ones, so a self-signed feed server works once
+     its CA is installed on the phone (Settings > Security > Encryption > Install a certificate). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

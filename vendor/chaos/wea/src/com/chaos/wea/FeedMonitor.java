@@ -21,15 +21,14 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-import javax.net.ssl.HttpsURLConnection;
 
 /**
  * Watches the configured feed. Lives in the app's persistent process (owner user only).
  *
  * <ul>
- * <li>https:// : polled on an inexact while-idle alarm (Settings interval; in Doze the
+ * <li>http(s):// : polled on an inexact while-idle alarm (Settings interval; in Doze the
  *     platform stretches it). Each poll holds a short wakelock. ETag/304 aware.</li>
- * <li>wss:// : one held TLS socket on a worker thread, no wakelock while idle. Incoming
+ * <li>ws(s):// : one held socket on a worker thread, no wakelock while idle. Incoming
  *     frames wake the CPU; each message is handled under a short wakelock. A 10-minute
  *     while-idle alarm sends a ping and reconnects if nothing was received for two
  *     intervals. Reconnects back off from 5 s to 5 min; a new default network retries now.</li>
@@ -131,17 +130,17 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
             Prefs.status(ctx, url.isEmpty() ? "No feed URL set" : "Invalid feed URL");
             return;
         }
-        if (scheme.equals("https")) {
+        if (scheme.equals("https") || scheme.equals("http")) {
             mode = Mode.POLL;
             Prefs.status(ctx, "Polling every " + Prefs.pollMinutes(ctx) + " min");
             withWakelock(60_000, this::poll);
             schedule(Prefs.pollMinutes(ctx) * 60_000L);
-        } else if (scheme.equals("wss")) {
+        } else if (scheme.equals("wss") || scheme.equals("ws")) {
             mode = Mode.WS;
             startWs();
             schedule(WS_PING_MS);
         } else {
-            Prefs.status(ctx, "URL must start with https:// or wss://");
+            Prefs.status(ctx, "URL must start with http(s):// or ws(s)://");
         }
     }
 
@@ -152,7 +151,6 @@ final class FeedMonitor implements SharedPreferences.OnSharedPreferenceChangeLis
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(u).openConnection();
-            if (!(c instanceof HttpsURLConnection)) throw new IOException("not https");
             c.setConnectTimeout(CONNECT_TIMEOUT_MS);
             c.setReadTimeout(CONNECT_TIMEOUT_MS);
             c.setUseCaches(false);

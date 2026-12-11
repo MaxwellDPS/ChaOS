@@ -61,7 +61,7 @@ public class WeaSettingsActivity extends BaseSettingsActivity {
                     url.isEmpty() ? getString(R.string.feed_url_unset) : url);
             ListPreference poll = (ListPreference) findPreference(Prefs.POLL_MINUTES);
             poll.setSummary(poll.getEntry() + ". " + getString(R.string.poll_interval_summary));
-            poll.setEnabled(url.toLowerCase().startsWith("https://"));
+            poll.setEnabled(url.toLowerCase().startsWith("http"));
             int n = Prefs.feedTypesEnabled(getActivity());
             Preference types = findPreference("feed_types");
             types.setSummary(n == 0 ? getString(R.string.feed_types_none)
