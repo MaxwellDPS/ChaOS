@@ -7,7 +7,8 @@
 
     <string name="feed_category">Remote alert feed</string>
     <string name="feed_enabled">Monitor feed</string>
-    <string name="feed_enabled_summary">Raise wireless emergency alerts from signed messages on the feed</string>
+    <string name="feed_enabled_summary">Raise wireless emergency alerts from messages on the feed</string>
+    <string name="feed_enabled_summary_signed">Raise wireless emergency alerts from signed messages on the feed</string>
     <string name="feed_url">Feed URL</string>
     <string name="feed_url_hint">http(s)://… (poll JSON) or ws(s)://… (WebSocket). Self-signed https/wss needs its CA installed on the phone.</string>
     <string name="feed_url_unset">Not set</string>

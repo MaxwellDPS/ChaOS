@@ -4,8 +4,8 @@ import android.app.Activity;
 import android.app.Fragment;
 import android.graphics.Insets;
 import android.os.Bundle;
-import android.util.TypedValue;
 import android.view.MenuItem;
+import android.view.View;
 import android.view.WindowInsets;
 import android.widget.TextView;
 
@@ -20,13 +20,25 @@ abstract class BaseSettingsActivity extends Activity {
         getWindow().getDecorView().setFilterTouchesWhenObscured(true);
         // targetSdk 35+ is always edge-to-edge: content starts at the top of the screen, under
         // the status bar and the action bar. Pad it below both (and above the nav bar).
-        final int actionBar = actionBarHeight();
-        findViewById(android.R.id.content).setOnApplyWindowInsetsListener((v, insets) -> {
+        // The top comes from where the action bar really ends: ?android:actionBarSize can be
+        // larger than the bar (112dp vs 56dp on DeviceDefault.Settings), leaving a gap.
+        final View content = findViewById(android.R.id.content);
+        final View bar = actionBarContainer();
+        content.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets b = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            v.setPadding(b.left, b.top + actionBar, b.right, b.bottom);
+            int top = b.top;
+            if (bar != null && bar.getVisibility() == View.VISIBLE && bar.getHeight() > 0) {
+                top = Math.max(top, bar.getBottom());   // same parent, top 0: includes status bar
+            }
+            v.setPadding(b.left, top, b.right, b.bottom);
             return insets;
         });
+        if (bar != null) {
+            bar.addOnLayoutChangeListener((v, l, t, r, btm, ol, ot, or, ob) -> {
+                if (btm != ob) content.requestApplyInsets();
+            });
+        }
         if (!Prefs.isOwner(this)) {
             TextView t = new TextView(this);
             t.setText(R.string.owner_only);
@@ -41,11 +53,11 @@ abstract class BaseSettingsActivity extends Activity {
         }
     }
 
-    private int actionBarHeight() {
-        if (getActionBar() == null || !getActionBar().isShowing()) return 0;
-        TypedValue tv = new TypedValue();
-        if (!getTheme().resolveAttribute(android.R.attr.actionBarSize, tv, true)) return 0;
-        return TypedValue.complexToDimensionPixelSize(tv.data, getResources().getDisplayMetrics());
+    /** The decor's action bar container (status bar + bar), or null without an action bar. */
+    private View actionBarContainer() {
+        if (getActionBar() == null) return null;
+        int id = getResources().getIdentifier("action_bar_container", "id", "android");
+        return id == 0 ? null : getWindow().getDecorView().findViewById(id);
     }
 
     @Override

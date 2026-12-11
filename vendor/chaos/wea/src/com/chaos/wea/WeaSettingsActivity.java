@@ -31,6 +31,8 @@ public class WeaSettingsActivity extends BaseSettingsActivity {
                 return true;
             });
             FeedKeys keys = FeedMonitor.get(getActivity()).keys();
+            findPreference(Prefs.FEED_ENABLED).setSummary(keys.isEmpty()
+                    ? R.string.feed_enabled_summary : R.string.feed_enabled_summary_signed);
             findPreference("feed_key").setSummary(keys.isEmpty()
                     ? getString(R.string.feed_key_none)
                     : String.join("\n", keys.fingerprints()));
