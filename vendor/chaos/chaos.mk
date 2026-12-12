@@ -54,7 +54,9 @@ endif
 # Wi-Fi monitor-mode service (WIFI_MONITOR=1; remote/wifimon.sh writes .enabled). Pixel 9 family
 # only: their bcmdhd4390 firmware has monitor mode, Pixel 8's 4398 firmware does not.
 ifneq ($(wildcard vendor/chaos/wifimon/.enabled),)
-ifneq ($(filter komodo caiman comet tokay,$(PRODUCT_DEVICE)),)
+# PRODUCT_DEVICE is not visible inside an inherited product makefile; TARGET_PRODUCT (set by
+# lunch) is.
+ifneq ($(filter komodo caiman comet tokay,$(TARGET_PRODUCT)),)
 PRODUCT_PACKAGES += chaos_wifimon chaos_wifimon_test
 PRODUCT_PRIVATE_SEPOLICY_DIRS += vendor/chaos/sepolicy/private
 endif

@@ -222,6 +222,11 @@ for tag in "${!TAG_DEVICES[@]}"; do
       [[ -n $found ]] || { echo "wallpaper collection ChaOSWallpapers missing from the product image" >&2; exit 1; }
       echo "wallpaper collection verified: $found"
     fi
+    if [[ -f vendor/chaos/wifimon/.enabled && " komodo caiman comet tokay " == *" $dev "* ]]; then
+      [[ -x $prod/bin/chaos_wifimon && -f $prod/etc/init/chaos_wifimon.rc ]] \
+        || { echo "chaos_wifimon (WIFI_MONITOR=1) missing from the $dev product image" >&2; exit 1; }
+      echo "Wi-Fi monitor service verified: $prod/bin/chaos_wifimon"
+    fi
     rro=$(find "$prod/overlay" -name 'ChaOSSettingsProviderOverlay*.apk' 2>/dev/null | head -1)
     [[ -n $rro ]] || { echo "ChaOSSettingsProviderOverlay (auto-rotate default) missing from the product image" >&2; exit 1; }
     for gone in Auditor InfoApp; do
