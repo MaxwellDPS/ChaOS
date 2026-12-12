@@ -217,6 +217,18 @@ for tag in "${!TAG_DEVICES[@]}"; do
       [[ -n $rro ]] || { echo "wallpaper overlay ChaOSFrameworkOverlay missing from the product image" >&2; exit 1; }
       echo "wallpaper overlay verified: $rro"
     fi
+    if [[ -f vendor/chaos/wallpapers/Android.bp ]]; then
+      found=$(find "$prod/app" "$prod/priv-app" -name 'ChaOSWallpapers*.apk' 2>/dev/null | head -1)
+      [[ -n $found ]] || { echo "wallpaper collection ChaOSWallpapers missing from the product image" >&2; exit 1; }
+      echo "wallpaper collection verified: $found"
+    fi
+    rro=$(find "$prod/overlay" -name 'ChaOSSettingsProviderOverlay*.apk' 2>/dev/null | head -1)
+    [[ -n $rro ]] || { echo "ChaOSSettingsProviderOverlay (auto-rotate default) missing from the product image" >&2; exit 1; }
+    for gone in Auditor InfoApp; do
+      [[ -z $(find "$prod/app" "$prod/priv-app" -maxdepth 1 -name "$gone" 2>/dev/null) ]] \
+        || { echo "$gone is still in the product image; brand.sh should have removed it" >&2; exit 1; }
+    done
+    echo "auto-rotate overlay verified; Auditor and InfoApp absent"
     for app in vendor/chaos/apps/*/app.json; do
       [[ -f $app ]] || continue
       name=$(basename "$(dirname "$app")")

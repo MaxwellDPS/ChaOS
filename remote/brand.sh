@@ -55,5 +55,20 @@ else
   echo "brand: no branding/bootanimation module; chaos.mk installs the animation"
 fi
 
-# 4) Record what changed, for the build log.
+# 4) Drop GrapheneOS's Auditor and Info apps (added in handheld_product.mk).
+HP=build/make/target/product/handheld_product.mk
+if [[ -f $HP ]]; then
+  perl -ni -e 'print unless /^\s*(Auditor|InfoApp)\s*\\\s*$/' "$HP"
+  if grep -qE '^\s*(Auditor|InfoApp)\b' "$HP"; then
+    echo "brand: ERROR could not remove Auditor/InfoApp from $HP" >&2; exit 1
+  fi
+  echo "brand: Auditor and InfoApp removed from $HP"
+else
+  echo "brand: WARNING $HP not found; Auditor and InfoApp may still be built" >&2
+fi
+left=$(grep -rlE --include='*.mk' '^\s*PRODUCT_PACKAGES.*\b(Auditor|InfoApp)\b|^\s+(Auditor|InfoApp)\s*\\' \
+         build/make/target device vendor/google_devices 2>/dev/null || true)
+[[ -z $left ]] || echo "brand: WARNING Auditor/InfoApp still listed in: $left" >&2
+
+# 5) Record what changed, for the build log.
 repo status 2>/dev/null | grep -E '^project ' || true

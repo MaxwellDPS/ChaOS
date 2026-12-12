@@ -1151,6 +1151,8 @@ customize (takes effect on the next build/resume):
   bootanim [opts] boot animation: no args = text of OS name; --text T;
                   --video clip.mp4; --zip ready-made.zip
   wallpaper <img> set default wallpaper (--reset for stock)
+  wallpapers <dir> build the wallpaper collection from <dir> and branding/wallpapers.tsv
+                  (--reset to remove)
   app add <apk> [--cert platform|presigned] [--no-privileged] [--grant-runtime] [--power-save-allowlist]
   app push <Name> [--apk file.apk]   sign with the device's platform key and install over adb (no OS build)
   app revert <Name>                  remove a pushed update (back to the OS image's version)
@@ -1193,6 +1195,7 @@ case $cmd in
   bootanim) cmd_bootanim "$@" ;;
   name)     cmd_name "$@" ;;
   wallpaper) python3 branding/wallpaper.py "$@" ;;
+  wallpapers) python3 branding/wallpapers.py "$@" ;;
   app)      case ${1:-} in push|revert) cmd_app_push "$@" ;; *) python3 branding/apps.py "$@" ;; esac ;;
   show)     cmd_show ;;
   flasher)  exec python3 -I flasher/serve.py "$@" ;;

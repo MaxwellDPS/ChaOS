@@ -31,6 +31,7 @@ Each change takes effect on the next `./chaos build` or `./chaos resume`. `./cha
 ./chaos bootanim --zip bootanimation.zip     # ready-made zip (must be stored/uncompressed)
 ./chaos wallpaper my.png                     # default wallpaper (>= 2856 px long edge); --reset for stock
 python3 branding/make_wallpaper.py out.png   # generate a ChaOS-style wallpaper
+./chaos wallpapers ~/Downloads/chaos-bgs     # wallpaper collection (categories in branding/wallpapers.tsv)
 
 ./chaos app add MyApp.apk                    # privileged + platform-signed (full system permissions)
 ./chaos app add MyApp.apk --cert presigned   # privileged, keeps dev signature (store updates still work)
@@ -40,6 +41,14 @@ python3 branding/make_wallpaper.py out.png   # generate a ChaOS-style wallpaper
 ./chaos app list
 ./chaos app rm MyApp
 ```
+
+The wallpaper collection is `vendor/chaos/wallpapers/` (module `ChaOSWallpapers`), a partner
+customization package. The wallpaper picker shows each category in `branding/wallpapers.tsv` as a
+collection of built-in wallpapers. Photos are resized to 1440 px wide with their EXIF data removed.
+Edit the map and rerun `./chaos wallpapers <dir>` to add, move or drop photos.
+
+Builds also leave out GrapheneOS's Auditor and Info apps (`remote/brand.sh`), and turn auto-rotate
+off by default on a new install (`vendor/chaos/rro/ChaOSSettingsProviderOverlay`).
 
 OEM apps go to `/product/priv-app` (or `/product/app`). Every permission the APK requests is
 allowlisted in `privapp-permissions-<pkg>.xml`, so a missing allowlist entry can't cause a boot loop.

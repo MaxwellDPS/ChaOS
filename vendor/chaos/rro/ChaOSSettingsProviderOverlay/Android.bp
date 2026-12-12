@@ -1,0 +1,6 @@
+// Auto-rotate off by default. Included from vendor/chaos/chaos.mk.
+runtime_resource_overlay {
+    name: "ChaOSSettingsProviderOverlay",
+    product_specific: true,
+    sdk_version: "current",
+}
