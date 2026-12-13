@@ -31,3 +31,8 @@ allow chaos_wifimon wifi_service:service_manager find;
 allow system_server chaos_wifimon:fd use;
 allow system_server chaos_wifimon:fifo_file { getattr write };
 binder_call(system_server, chaos_wifimon)
+
+# bcmdhd op_mode module parameter (genfs_contexts): monitor op mode loads monitor firmware and
+# makes the driver create radiotap0. Only this daemon may write it.
+type chaos_wifimon_dhd_opmode, fs_type, sysfs_type;
+allow chaos_wifimon chaos_wifimon_dhd_opmode:file rw_file_perms;

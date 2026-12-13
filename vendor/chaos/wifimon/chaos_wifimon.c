@@ -15,8 +15,16 @@
  * put back on STOP, client close, daemon restart (init restarts us) or the next boot.
  *
  * Monitor mode is tried three ways, first that delivers frames wins (all logged, tag
- * chaos_wifimon): bcmdhd WLC_SET_MONITOR (driver creates radiotap0); nl80211 NEW_INTERFACE
- * type MONITOR; nl80211 SET_INTERFACE wlan0 -> MONITOR.
+ * chaos_wifimon): bcmdhd monitor op mode; nl80211 NEW_INTERFACE type MONITOR; nl80211
+ * SET_INTERFACE wlan0 -> MONITOR.
+ *
+ * bcmdhd monitor op mode (Pixel 9, bcmdhd4390): with Wi-Fi off, the module parameter
+ * op_mode is set to DHD_FLAG_MONITOR_MODE and wlan0 brought up, which loads the firmware in
+ * monitor mode and makes the driver create radiotap0; bringing radiotap0 up enables
+ * WLC_SET_MONITOR. Without the op mode the driver names that interface wondertap0 and opening
+ * it starts Google's ART link (Quick Share), not a monitor: never capture from wondertap*.
+ * op_mode goes back to its previous value before Wi-Fi is handed back (teardown, and at
+ * start-up after a crash), or station Wi-Fi would come up with monitor firmware.
  *
  * Radiotap out is rebuilt by us: Flags, Channel (from the driver's header when present, else
  * the tuned frequency) and dBm Antenna Signal (from the driver's header when present). FCS is
@@ -68,7 +76,9 @@
 #define WLC_DOWN 3
 #define WLC_GET_MONITOR 107
 #define WLC_SET_MONITOR 108
+#define WLC_GET_VAR 262
 #define WLC_SET_VAR 263
+#define DHD_FLAG_MONITOR_MODE 4096 /* dhd.h: 1 << 12 */
 #define WL_CHANSPEC_BW_20 0x1000
 #define WL_CHANSPEC_BAND_2G 0x0000
 #define WL_CHANSPEC_BAND_6G 0x8000
@@ -158,6 +168,52 @@ static int wl_iovar_setint(const char *ifn, const char *name, uint32_t v) {
     memcpy(buf, name, n);
     memcpy(buf + n, &v, 4);
     return wl_ioctl(ifn, WLC_SET_VAR, buf, (uint32_t)(n + 4), 1);
+}
+
+/* GET_VAR: buf holds the name on the way in and the value on the way out. */
+static int wl_iovar_getbuf(const char *ifn, const char *name, char *buf, uint32_t len) {
+    size_t n = strlen(name) + 1;
+    if (n > len) return -EINVAL;
+    memset(buf, 0, len);
+    memcpy(buf, name, n);
+    return wl_ioctl(ifn, WLC_GET_VAR, buf, len, 0);
+}
+
+/* bcmdhd module parameter op_mode (labelled chaos_wifimon_dhd_opmode in genfs_contexts). */
+static const char *const OPMODE_PATHS[] = {
+    "/sys/module/bcmdhd4390/parameters/op_mode",
+};
+static const char *opmode_path;
+
+static int opmode_read(void) {
+    if (!opmode_path) return -ENOENT;
+    int fd = open(opmode_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    char b[32];
+    ssize_t n = read(fd, b, sizeof(b) - 1);
+    int e = errno;
+    close(fd);
+    if (n <= 0) return n < 0 ? -e : -EIO;
+    b[n] = 0;
+    return atoi(b);
+}
+
+static int opmode_write(int v) {
+    if (!opmode_path) return -ENOENT;
+    int fd = open(opmode_path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    char b[32];
+    int n = snprintf(b, sizeof(b), "%d\n", v);
+    ssize_t w = write(fd, b, (size_t)n);
+    int e = errno;
+    close(fd);
+    return w == n ? 0 : (w < 0 ? -e : -EIO);
+}
+
+static void opmode_init(void) {
+    for (size_t i = 0; i < sizeof(OPMODE_PATHS) / sizeof(OPMODE_PATHS[0]); i++)
+        if (access(OPMODE_PATHS[i], F_OK) == 0) { opmode_path = OPMODE_PATHS[i]; break; }
+    LOGI("bcmdhd op_mode: %s = %d", opmode_path ? opmode_path : "(none)", opmode_read());
 }
 
 static int freq_to_chan(int f, int *band) {
@@ -384,7 +440,8 @@ static struct {
     int ifidx;
     int pkt;
     int cur_freq;
-} mon = {M_NONE, "", 0, -1, 0};
+    int opmode_saved; /* op_mode to put back, -1 when we have not changed it */
+} mon = {M_NONE, "", 0, -1, 0, -1};
 
 static int find_radiotap_if(char *out) {
     DIR *d = opendir("/sys/class/net");
@@ -392,7 +449,8 @@ static int find_radiotap_if(char *out) {
     struct dirent *e;
     int found = -ENOENT;
     while ((e = readdir(d))) {
-        if (e->d_name[0] == '.' || !strcmp(e->d_name, STA_IF)) continue;
+        /* bcmdhd's monitor-op-mode interface; wondertap* is the ART (Quick Share) link */
+        if (strncmp(e->d_name, "radiotap", 8) != 0) continue;
         int hrd = 0;
         if (if_hwaddr(e->d_name, NULL, &hrd) == 0 && hrd == ARPHRD_RADIOTAP) {
             strlcpy(out, e->d_name, IFNAMSIZ);
@@ -455,6 +513,13 @@ static void monitor_teardown(void) {
         break;
     }
     if_flags(STA_IF, 0, NULL);
+    if (mon.opmode_saved >= 0) {
+        /* wlan0 is down (chip off): the next up loads station firmware again */
+        int r = opmode_write(mon.opmode_saved);
+        if (r < 0) LOGE("op_mode restore to %d failed: %s", mon.opmode_saved, strerror(-r));
+        else LOGI("op_mode restored to %d", mon.opmode_saved);
+        mon.opmode_saved = -1;
+    }
     if (mon.method != M_NONE) LOGI("monitor mode off (%s)", method_name[mon.method]);
     mon.method = M_NONE;
     mon.ifn[0] = 0;
@@ -484,20 +549,51 @@ static bool frames_flowing(int ms) {
     return poll(&p, 1, ms) > 0;
 }
 
+static void log_netifs(const char *why) {
+    char list[512] = "";
+    DIR *d = opendir("/sys/class/net");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || !strncmp(e->d_name, "rmnet", 5)) continue;
+        int hrd = -1;
+        if_hwaddr(e->d_name, NULL, &hrd);
+        char one[48];
+        snprintf(one, sizeof(one), " %s/%d", e->d_name, hrd);
+        strlcat(list, one, sizeof(list));
+    }
+    closedir(d);
+    LOGW("%s; interfaces (name/arphrd):%s", why, list);
+}
+
 static int try_wl(int freq) {
     mon.method = M_WL;
-    int r = if_flags(STA_IF, 1, NULL); /* dhd_open loads the firmware */
-    if (r < 0) { LOGE("wl: up %s: %d", STA_IF, r); return r; }
-    usleep(500000);
-    r = wl_setint(STA_IF, WLC_SET_MONITOR, 1);
-    LOGI("wl: WLC_SET_MONITOR 1 -> %d", r);
-    if (r < 0) return r;
-    for (int i = 0; i < 30 && find_radiotap_if(mon.ifn) < 0; i++) usleep(100000);
-    if (!mon.ifn[0]) { LOGW("wl: no radiotap interface appeared"); return -ENODEV; }
+    if (!opmode_path) { LOGW("wl: no bcmdhd op_mode parameter"); return -ENOTSUP; }
+    int cur = opmode_read();
+    if (cur < 0) { LOGE("wl: op_mode read: %s", strerror(-cur)); return cur; }
+    /* Chip off first, so bringing wlan0 up reloads the firmware in the new op mode. */
+    if_flags(STA_IF, 0, NULL);
+    usleep(300000);
+    int r = opmode_write(DHD_FLAG_MONITOR_MODE);
+    if (r < 0) { LOGE("wl: op_mode write: %s", strerror(-r)); return r; }
+    mon.opmode_saved = cur == DHD_FLAG_MONITOR_MODE ? 0 : cur;
+    LOGI("wl: op_mode %d -> %d", cur, DHD_FLAG_MONITOR_MODE);
+    r = if_flags(STA_IF, 1, NULL); /* dhd_open: firmware load, creates radiotap0 */
+    if (r < 0) { LOGE("wl: up %s: %s", STA_IF, strerror(-r)); return r; }
+    char cap[1024];
+    if (wl_iovar_getbuf(STA_IF, "cap", cap, sizeof(cap)) == 0) {
+        cap[sizeof(cap) - 1] = 0;
+        LOGI("wl: firmware monitor capability %s", strstr(cap, "monitor") ? "present" : "ABSENT");
+    }
+    for (int i = 0; i < 50 && find_radiotap_if(mon.ifn) < 0; i++) usleep(100000);
+    if (!mon.ifn[0]) { log_netifs("wl: no radiotap interface appeared"); return -ENODEV; }
     LOGI("wl: monitor interface %s", mon.ifn);
+    /* up radiotap0: dhd_monitor_open checks the firmware capability, sets WLC_SET_MONITOR */
     if ((r = open_capture()) < 0) return r;
-    if ((r = tune(freq)) < 0) return r;
-    return 0;
+    int32_t m = -1;
+    wl_ioctl(STA_IF, WLC_GET_MONITOR, &m, sizeof(m), 0);
+    LOGI("wl: WLC_GET_MONITOR = %d", m);
+    return tune(freq);
 }
 
 static int try_nl_new(int freq) {
@@ -542,9 +638,22 @@ static int monitor_enable(int freq) {
     int (*tries[])(int) = {try_wl, try_nl_new, try_nl_set};
     for (size_t i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
         int r = tries[i](freq);
-        if (r == 0 && frames_flowing(3000)) {
-            LOGI("monitor mode on via %s, interface %s, %d MHz", method_name[mon.method], mon.ifn, freq);
-            return 0;
+        if (r == 0) {
+            /* A quiet channel is not a dead monitor: listen on the busiest channels too. */
+            const int probe[] = {freq, 2437, 2462, 2412, 5180, 5745};
+            for (size_t k = 0; k < sizeof(probe) / sizeof(probe[0]); k++) {
+                if (k > 0 && probe[k] == freq) continue;
+                if (k > 0 && tune(probe[k]) < 0) continue;
+                if (frames_flowing(1500)) {
+                    uint8_t h[16] = {0};
+                    ssize_t n = recv(mon.pkt, h, sizeof(h), MSG_PEEK | MSG_DONTWAIT);
+                    LOGI("monitor mode on via %s, interface %s, %d MHz; first frame %zd B, header "
+                         "%02x %02x %02x %02x %02x %02x %02x %02x",
+                         method_name[mon.method], mon.ifn, mon.cur_freq, n,
+                         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+                    return 0;
+                }
+            }
         }
         LOGW("%s: %s", method_name[mon.method], r == 0 ? "no frames within 3 s" : strerror(-r));
         monitor_teardown();
@@ -955,8 +1064,15 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
     ctl_sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (ctl_sock < 0) { LOGE("socket: %s", strerror(errno)); return 1; }
-    /* A previous instance may have died mid-capture: leave monitor mode, restore Wi-Fi. */
+    opmode_init();
+    /* A previous instance may have died mid-capture: leave monitor mode, put station firmware
+     * back (op_mode first, with wlan0 down), restore Wi-Fi. */
     wl_setint(STA_IF, WLC_SET_MONITOR, 0);
+    if (opmode_read() == DHD_FLAG_MONITOR_MODE) {
+        if_flags(STA_IF, 0, NULL);
+        int r = opmode_write(0);
+        LOGW("op_mode was left in monitor mode; reset to 0: %s", r < 0 ? strerror(-r) : "ok");
+    }
     framework_restore();
     int lfd = android_get_control_socket(SOCK_NAME);
     if (lfd < 0) { LOGE("no control socket %s", SOCK_NAME); return 1; }

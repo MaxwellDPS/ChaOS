@@ -1,0 +1,2 @@
+# ChaOS Wi-Fi monitor-mode service (chaos_wifimon.te). Pixel 9 family, bcmdhd4390.
+genfscon sysfs /module/bcmdhd4390/parameters/op_mode u:object_r:chaos_wifimon_dhd_opmode:s0
