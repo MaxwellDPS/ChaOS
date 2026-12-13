@@ -26,3 +26,8 @@ allow chaos_wifimon system_file:file execute_no_trans;
 binder_use(chaos_wifimon)
 binder_call(chaos_wifimon, system_server)
 allow chaos_wifimon wifi_service:service_manager find;
+# `cmd` hands the service our stdout/stderr pipe and calls back its ResultReceiver /
+# ShellCallback (AOSP grants the same to shell in binderservicedomain).
+allow system_server chaos_wifimon:fd use;
+allow system_server chaos_wifimon:fifo_file { getattr write };
+binder_call(system_server, chaos_wifimon)
