@@ -5,9 +5,11 @@
     <string-array name="chaos_boot_animation_entries" translatable="false">
         <item>Decode</item>
         <item>bootyOS</item>
+        <item>SecretSquirrelOS</item>
     </string-array>
     <string-array name="chaos_boot_animation_values" translatable="false">
         <item>decode</item>
         <item>bootyos</item>
+        <item>secretsquirrel</item>
     </string-array>
 </resources>

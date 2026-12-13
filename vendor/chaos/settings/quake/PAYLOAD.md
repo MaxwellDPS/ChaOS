@@ -1,6 +1,6 @@
 # ChaOS earthquake alert feed — payload v1
 
-Settings > System > ChaOS > Earthquake Alerts > **Alert feed URL**:
+Settings > System > Developer options > ChaOS > Earthquake Alerts > **Alert feed URL**:
 
 | URL scheme | Transport | Behaviour |
 |---|---|---|

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ChaOS WEA feed helper: build alert JSON for System > ChaOS > WEA Alerts feeds.
+"""ChaOS WEA feed helper: build alert JSON for System > Developer options > ChaOS > WEA Alerts feeds.
 
   wea_feed.py alert --class extreme --body "Test" [--id X] [--slot 0] [--expires-in 3600]
       Print one alert (unsigned builds). Serve it, or {"alerts":[...]}, at an https:// URL,

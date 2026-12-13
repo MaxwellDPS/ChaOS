@@ -7,7 +7,7 @@ import android.preference.PreferenceScreen;
 import android.preference.PreferenceFragment;
 import android.preference.SwitchPreference;
 
-/** System > ChaOS > WEA Alerts > Alert types from feed: one switch per type, all default off. */
+/** System > Developer options > ChaOS > WEA Alerts > Alert types from feed: one switch per type, all default off. */
 public class WeaTypesActivity extends BaseSettingsActivity {
     @Override
     Fragment createFragment() {

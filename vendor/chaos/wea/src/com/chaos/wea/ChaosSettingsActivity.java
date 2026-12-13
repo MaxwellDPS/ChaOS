@@ -5,7 +5,7 @@ import android.content.Intent;
 import android.os.Bundle;
 
 /**
- * Compatibility alias for WEA Alerts. The System > ChaOS hub launches WeaSettingsActivity
+ * Compatibility alias for WEA Alerts. The System > Developer options > ChaOS hub launches WeaSettingsActivity
  * directly; this only forwards there.
  */
 public class ChaosSettingsActivity extends Activity {

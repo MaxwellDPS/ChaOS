@@ -1,5 +1,5 @@
 /*
- * ChaOS: Settings > System > ChaOS > Earthquake Alerts.
+ * ChaOS: Settings > System > Developer options > ChaOS > Earthquake Alerts.
  * Three submenus, each with its own remote-feed switch (all default off):
  *   Alert feed          chaos_quake_enabled          (connect to the feed at all)
  *   Take Action alerts  chaos_quake_feed_take_action (feed may raise the full-screen alert)

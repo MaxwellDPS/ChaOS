@@ -46,7 +46,7 @@ PRODUCT_PRODUCT_PROPERTIES += \
 PRODUCT_COPY_FILES += vendor/chaos/init/chaos_dmd.rc:$(TARGET_COPY_OUT_PRODUCT)/etc/init/chaos_dmd.rc
 PRODUCT_PRIVATE_SEPOLICY_DIRS += vendor/chaos/sepolicy/common
 
-# ChaOS WEA alerts (WEA=1; remote/wea.sh writes .enabled). System > ChaOS > WEA Alerts.
+# ChaOS WEA alerts (WEA=1; remote/wea.sh writes .enabled). System > Developer options > ChaOS > WEA Alerts.
 ifneq ($(wildcard vendor/chaos/wea/.enabled),)
 PRODUCT_PACKAGES += ChaOS_Wea
 endif

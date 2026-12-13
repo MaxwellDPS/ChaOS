@@ -14,7 +14,7 @@ import java.text.DateFormat;
 import java.util.Date;
 
 /**
- * System > ChaOS > WEA Alerts > Test alerts. Sends only on a user tap plus a confirmation
+ * System > Developer options > ChaOS > WEA Alerts > Test alerts. Sends only on a user tap plus a confirmation
  * dialog; not affected by the feed switches.
  */
 public class WeaTestActivity extends BaseSettingsActivity {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ChaOS WEA (vendor/chaos/wea), WEA=1: System > ChaOS > WEA Alerts, a test-alert menu and an
+# ChaOS WEA (vendor/chaos/wea), WEA=1: System > Developer options > ChaOS > WEA Alerts, a test-alert menu and an
 # optional HTTPS/WSS alert feed monitor (off until switched on in Settings).
 #
 # WEA_SHELL=1 also enables the adb trigger (ShellReceiver, res/values/config.xml shell_trigger);

@@ -1,5 +1,5 @@
 /*
- * ChaOS: shared constants/helpers for Settings > System > ChaOS > Earthquake Alerts.
+ * ChaOS: shared constants/helpers for Settings > System > Developer options > ChaOS > Earthquake Alerts.
  * Copied into packages/apps/Settings/src/com/android/settings/chaos/ by remote/quake_settings.sh.
  *
  * Settings.Global keys are shared with the com.chaos.quakealert system app (Config.kt);

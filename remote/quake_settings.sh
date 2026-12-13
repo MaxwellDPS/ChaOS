@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Settings > System > ChaOS > Earthquake Alerts (for the com.chaos.quakealert OEM app).
+# Settings > System > Developer options > ChaOS > Earthquake Alerts (for the com.chaos.quakealert OEM app).
 #
 #  1) Copies vendor/chaos/settings/quake/java/*.java -> packages/apps/Settings/src/com/android/settings/chaos/
 #     and vendor/chaos/settings/quake/res/{xml,values,drawable}/* -> packages/apps/Settings/res/...
 #     (all files are chaos_* / *Chaos* names; overwritten on every run so edits here take effect).
-#  2) Adds a "ChaOS" category + entry to res/xml/system_dashboard_fragment.xml, right after
-#     System updates (once; guarded by a marker).
+#  2) Adds a "ChaOS" category + entry at the top of res/xml/development_settings.xml
+#     (once; guarded by a marker), and removes the System > ChaOS entry older builds added
+#     to res/xml/system_dashboard_fragment.xml.
 #
 # No Soong module, no SELinux, no system property: configuration lives in Settings.Global
 # chaos_quake_* keys, read by the app. Idempotent (the tree is reused between builds).
@@ -17,10 +18,12 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$HERE/vendor/chaos/settings/quake
 S=$T/packages/apps/Settings
 X=$S/res/xml/system_dashboard_fragment.xml
-MARK='ChaOS: Settings > System > ChaOS'
+D=$S/res/xml/development_settings.xml
+MARK='ChaOS: Settings > System > Developer options > ChaOS'
 
 [[ -d $S/src/com/android/settings ]] || { echo "quake_settings: $S not found" >&2; exit 1; }
 [[ -f $X ]] || { echo "quake_settings: $X not found" >&2; exit 1; }
+[[ -f $D ]] || { echo "quake_settings: $D not found" >&2; exit 1; }
 [[ -d $SRC/java ]] || { echo "quake_settings: $SRC missing" >&2; exit 1; }
 
 # 1) sources and resources
@@ -38,21 +41,38 @@ for d in xml values drawable; do
 done
 echo "quake_settings: copied $(ls "$SRC"/java/*.java | wc -l | tr -d ' ') classes and resources"
 
-# 2) System > ChaOS entry
-if ! grep -qF "$MARK" "$X"; then
-  python3 - "$X" "$MARK" <<'EOF'
-import sys
-path, mark = sys.argv[1], sys.argv[2]
-s = open(path).read()
-anchor = '''    <PreferenceCategory
-        android:key="languages_input_category"'''
+# 2) Developer options > ChaOS entry. Builds before 2026-12-13 put it under System; the
+#    tree is reused between builds, so take that one out first.
+python3 - "$X" "$D" "$MARK" <<'EOF'
+import re, sys
+sysx, devx, mark = sys.argv[1], sys.argv[2], sys.argv[3]
+
+old = open(sysx).read()
+stripped = re.sub(r'    <!-- ChaOS: Settings > System > ChaOS \(remote/quake_settings\.sh\) -->\n'
+                  r'.*?</PreferenceCategory>\n\n', '', old, flags=re.S)
+if stripped != old:
+    open(sysx, "w").write(stripped)
+    print("quake_settings: removed old System > ChaOS entry")
+if 'android:key="chaos_settings"' in stripped:
+    sys.exit("quake_settings: a System > ChaOS entry is still in " + sysx)
+
+s = open(devx).read()
+if mark in s:
+    print("quake_settings: Developer options > ChaOS already present")
+    sys.exit(0)
+anchor = 'android:key="development_prefs_screen"'
 if s.count(anchor) != 1:
-    sys.exit("quake_settings: System > languages_input_category anchor not found")
-add = f'''    <!-- {mark} (remote/quake_settings.sh) -->
+    sys.exit("quake_settings: development_prefs_screen not found")
+# Right after the root element's opening tag; order -1000 puts it above every stock category.
+m = re.search(re.escape(anchor) + r'[^>]*>\n', s)
+if not m:
+    sys.exit("quake_settings: end of the development_prefs_screen tag not found")
+add = f'''
+    <!-- {mark} (remote/quake_settings.sh) -->
     <PreferenceCategory
         android:key="chaos_category"
         android:title="@string/chaos_settings_category"
-        android:order="-395">
+        android:order="-1000">
 
         <Preference
             android:key="chaos_settings"
@@ -61,13 +81,9 @@ add = f'''    <!-- {mark} (remote/quake_settings.sh) -->
             android:icon="@drawable/ic_chaos_settings"
             android:fragment="com.android.settings.chaos.ChaosSettingsFragment"/>
     </PreferenceCategory>
-
 '''
-s = s.replace(anchor, add + anchor)
-open(path, "w").write(s)
+s = s[:m.end()] + add + s[m.end():]
+open(devx, "w").write(s)
+print("quake_settings: added Developer options > ChaOS")
 EOF
-  echo "quake_settings: added System > ChaOS"
-else
-  echo "quake_settings: System > ChaOS already present"
-fi
-grep -q 'android:key="chaos_settings"' "$X" || { echo "quake_settings: entry missing after patch" >&2; exit 1; }
+grep -q 'android:key="chaos_settings"' "$D" || { echo "quake_settings: entry missing after patch" >&2; exit 1; }

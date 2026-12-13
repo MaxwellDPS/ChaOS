@@ -1,5 +1,5 @@
 /*
- * ChaOS: Settings > System > ChaOS. Single hub for ChaOS features: Earthquake Alerts (this
+ * ChaOS: Settings > System > Developer options > ChaOS. Single hub for ChaOS features: Earthquake Alerts (this
  * patch) and WEA Alerts (com.chaos.wea, linked by explicit intent; WEA=1 images only).
  */
 package com.android.settings.chaos;

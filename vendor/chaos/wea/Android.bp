@@ -1,4 +1,4 @@
-// ChaOS WEA (WEA=1): System > ChaOS > WEA Alerts. See README.md in this directory.
+// ChaOS WEA (WEA=1): System > Developer options > ChaOS > WEA Alerts. See README.md in this directory.
 //
 // Platform-signed system app: holds BIND_CELL_BROADCAST_SERVICE (signature) to hand 3GPP CB
 // PDUs to the CellBroadcastService module, and is a system app so Settings shows its

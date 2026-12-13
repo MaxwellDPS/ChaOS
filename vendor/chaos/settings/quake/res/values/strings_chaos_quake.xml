@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ChaOS: Settings > System > ChaOS > Earthquake Alerts. English only. -->
+<!-- ChaOS: Settings > System > Developer options > ChaOS > Earthquake Alerts. English only. -->
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string name="chaos_settings_category" translatable="false">ChaOS</string>
     <string name="chaos_settings_title" translatable="false">ChaOS</string>

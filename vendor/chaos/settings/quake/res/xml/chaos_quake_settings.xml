@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ChaOS: Settings > System > ChaOS > Earthquake Alerts -->
+<!-- ChaOS: Settings > System > Developer options > ChaOS > Earthquake Alerts -->
 <PreferenceScreen
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:key="chaos_quake_screen"

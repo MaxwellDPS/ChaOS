@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- ChaOS WEA: System > ChaOS > WEA Alerts. No launcher icon. Built with WEA=1 (remote/wea.sh). -->
+<!-- ChaOS WEA: System > Developer options > ChaOS > WEA Alerts. No launcher icon. Built with WEA=1 (remote/wea.sh). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.chaos.wea">
 
@@ -33,7 +33,7 @@
         android:theme="@android:style/Theme.DeviceDefault.Settings">
 
         <!-- Compatibility alias: forwards to WEA Alerts and finishes. No IA_SETTINGS tile; the
-             System > ChaOS hub (remote/quake_settings.sh) owns the single "ChaOS" entry. -->
+             System > Developer options > ChaOS hub (remote/quake_settings.sh) owns the single "ChaOS" entry. -->
         <activity
             android:name=".ChaosSettingsActivity"
             android:label="@string/wea_title"
@@ -43,7 +43,7 @@
             android:noHistory="true"
             android:theme="@android:style/Theme.NoDisplay" />
 
-        <!-- WEA Alerts. The System > ChaOS hub launches this by explicit intent (action MAIN,
+        <!-- WEA Alerts. The System > Developer options > ChaOS hub launches this by explicit intent (action MAIN,
              com.chaos.wea/com.chaos.wea.WeaSettingsActivity) and hides its row if it doesn't
              resolve. WRITE_SECURE_SETTINGS: Settings holds it, third-party apps can't. -->
         <activity android:name=".WeaSettingsActivity" android:label="@string/wea_title"

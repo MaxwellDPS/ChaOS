@@ -3,7 +3,7 @@
 System app `com.chaos.quakealert` (`vendor/chaos/apps/QuakeAlert`, source in
 `~/source/android-research/quake-alert`) + Settings pages patched in by `remote/quake_settings.sh`.
 
-Settings > System > **ChaOS** > **Earthquake Alerts**
+Settings > System > Developer options > **ChaOS** > **Earthquake Alerts**
 - **Alert feed**: *Use remote alert feed* (off by default), URL (`wss://`/`ws://` push or `https://`/`http://` poll),
   poll interval, minimum magnitude, shared secret (HMAC-SHA256), status
 - **Take Action alerts**: *Alerts from remote feed* (off by default), Test alert (full-screen, loud)
@@ -26,7 +26,7 @@ Feed messages: see `PAYLOAD.md` (type `chaos.quake.alert`, v1).
 ## Files
 - `java/*.java` -> `packages/apps/Settings/src/com/android/settings/chaos/`
 - `res/{xml,values,drawable}/*` -> `packages/apps/Settings/res/...`
-- `system_dashboard_fragment.xml` gets a "ChaOS" category after System updates (`android:order=-395`)
+- `development_settings.xml` gets a "ChaOS" category at the top of Developer options (`android:order=-1000`); the System entry older builds added is removed
 
 ## Rebuilding the app
     cd ~/source/android-research/quake-alert

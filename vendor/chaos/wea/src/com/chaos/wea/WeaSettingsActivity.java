@@ -9,7 +9,7 @@ import android.preference.ListPreference;
 import android.preference.Preference;
 import android.preference.PreferenceFragment;
 
-/** System > ChaOS > WEA Alerts. */
+/** System > Developer options > ChaOS > WEA Alerts. */
 public class WeaSettingsActivity extends BaseSettingsActivity {
     @Override
     Fragment createFragment() {
