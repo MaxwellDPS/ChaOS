@@ -14,15 +14,17 @@
  * scan-always too); its previous state is saved in persist.chaos.wifimon.restore first, and
  * put back on STOP, client close, daemon restart (init restarts us) or the next boot.
  *
- * Monitor mode is tried three ways, first that delivers frames wins (all logged, tag
- * chaos_wifimon): bcmdhd monitor op mode; nl80211 NEW_INTERFACE type MONITOR; nl80211
- * SET_INTERFACE wlan0 -> MONITOR.
+ * Monitor mode is tried two ways, first that delivers frames wins (all logged, tag
+ * chaos_wifimon): bcmdhd's radiotap interface; nl80211 NEW_INTERFACE type MONITOR. wlan0
+ * itself is never retyped (nl80211 SET_INTERFACE): on bcmdhd that left it down after restore.
  *
- * bcmdhd monitor op mode (Pixel 9, bcmdhd4390): with Wi-Fi off, the module parameter
- * op_mode is set to DHD_FLAG_MONITOR_MODE and wlan0 brought up, which loads the firmware in
- * monitor mode and makes the driver create radiotap0; bringing radiotap0 up enables
- * WLC_SET_MONITOR. Without the op mode the driver names that interface wondertap0 and opening
- * it starts Google's ART link (Quick Share), not a monitor: never capture from wondertap*.
+ * bcmdhd (Pixel 9, bcmdhd4390): bringing wlan0 up makes the driver create its radiotap
+ * interface (ARPHRD 803). With the module parameter op_mode at DHD_FLAG_MONITOR_MODE when the
+ * firmware loads it is radiotap0; the 4390's legacy preinit ignores op_mode, so in practice it
+ * is wondertap0. Opening either one (dhd_monitor_open) sends WLC_SET_MONITOR 1 to the
+ * firmware for that interface. wondertap0 additionally adds an ART bsscfg on its own
+ * chanspec (default 0xe09b) with no BSSID filter unless one was set (ART_BSSID). So tuning
+ * goes to the capture interface itself: tuning wlan0 leaves the capture bsscfg where it was.
  * op_mode goes back to its previous value before Wi-Fi is handed back (teardown, and at
  * start-up after a crash), or station Wi-Fi would come up with monitor firmware.
  *
@@ -423,8 +425,26 @@ static void framework_restore(void) {
     int w = 0, s = 0;
     if (sscanf(v, "w%ds%d", &w, &s) == 2) {
         LOGI("restoring framework state %s", v);
-        if (w) wifi_cmd("set-wifi-enabled", "enabled");
         if (s) wifi_cmd("set-scan-always-available", "enabled");
+        if (w) wifi_cmd("set-wifi-enabled", "enabled");
+        if (w || s) {
+            /* The framework thinks Wi-Fi is on once the HAL answers, even when wlan0 never came
+             * back up; scans then fail until someone toggles Wi-Fi. Check, and toggle once. */
+            for (int attempt = 0; attempt < 2; attempt++) {
+                int up = 0;
+                for (int i = 0; i < 150 && !up; i++) {
+                    if (if_flags(STA_IF, -1, &up) < 0) up = 0;
+                    if (!up) usleep(100000);
+                }
+                if (up) { LOGI("Wi-Fi back: %s up", STA_IF); break; }
+                LOGW("%s still down 15 s after restoring Wi-Fi (attempt %d)%s", STA_IF, attempt + 1,
+                     attempt ? "; giving up" : "; toggling Wi-Fi");
+                if (attempt) break;
+                wifi_cmd("set-wifi-enabled", "disabled");
+                sleep(3);
+                wifi_cmd("set-wifi-enabled", "enabled");
+            }
+        }
     }
     property_set(RESTORE_PROP, "");
 }
@@ -449,13 +469,15 @@ static int find_radiotap_if(char *out) {
     struct dirent *e;
     int found = -ENOENT;
     while ((e = readdir(d))) {
-        /* bcmdhd's monitor-op-mode interface; wondertap* is the ART (Quick Share) link */
-        if (strncmp(e->d_name, "radiotap", 8) != 0) continue;
+        /* bcmdhd's monitor interface: radiotap* in monitor op mode, else wondertap* */
+        int rt = !strncmp(e->d_name, "radiotap", 8);
+        if (!rt && strncmp(e->d_name, "wondertap", 9) != 0) continue;
         int hrd = 0;
         if (if_hwaddr(e->d_name, NULL, &hrd) == 0 && hrd == ARPHRD_RADIOTAP) {
+            if (found == 0 && !rt) continue; /* keep a radiotap* already found */
             strlcpy(out, e->d_name, IFNAMSIZ);
             found = 0;
-            break;
+            if (rt) break;
         }
     }
     closedir(d);
@@ -470,8 +492,12 @@ static int tune(int freq) {
         if (ch < 0) return -EINVAL;
         uint32_t cs = WL_CHANSPEC_BW_20 | (uint32_t)ch |
                       (band == 2 ? WL_CHANSPEC_BAND_2G : band == 5 ? WL_CHANSPEC_BAND_5G : WL_CHANSPEC_BAND_6G);
-        r = wl_iovar_setint(STA_IF, "chanspec", cs);
-        if (r < 0) r = wl_iovar_setint(mon.ifn, "chanspec", cs);
+        /* the capture interface's own bsscfg; wlan0's chanspec does not move it */
+        r = wl_iovar_setint(mon.ifn, "chanspec", cs);
+        if (r < 0) {
+            LOGW("chanspec 0x%x on %s: %d; trying %s", cs, mon.ifn, r, STA_IF);
+            r = wl_iovar_setint(STA_IF, "chanspec", cs);
+        }
     } else if (mon.method == M_NL_NEW || mon.method == M_NL_SET) {
         r = nl_set_freq(mon.ifidx, freq);
     }
@@ -568,17 +594,19 @@ static void log_netifs(const char *why) {
 
 static int try_wl(int freq) {
     mon.method = M_WL;
-    if (!opmode_path) { LOGW("wl: no bcmdhd op_mode parameter"); return -ENOTSUP; }
-    int cur = opmode_read();
-    if (cur < 0) { LOGE("wl: op_mode read: %s", strerror(-cur)); return cur; }
-    /* Chip off first, so bringing wlan0 up reloads the firmware in the new op mode. */
+    int r, cur = opmode_path ? opmode_read() : -ENOENT;
+    /* Chip off first, so bringing wlan0 up reloads the firmware (in monitor op mode if the
+     * driver honours it) and recreates the radiotap interface. */
     if_flags(STA_IF, 0, NULL);
     usleep(300000);
-    int r = opmode_write(DHD_FLAG_MONITOR_MODE);
-    if (r < 0) { LOGE("wl: op_mode write: %s", strerror(-r)); return r; }
-    mon.opmode_saved = cur == DHD_FLAG_MONITOR_MODE ? 0 : cur;
-    LOGI("wl: op_mode %d -> %d", cur, DHD_FLAG_MONITOR_MODE);
-    r = if_flags(STA_IF, 1, NULL); /* dhd_open: firmware load, creates radiotap0 */
+    if (cur >= 0 && (r = opmode_write(DHD_FLAG_MONITOR_MODE)) == 0) {
+        mon.opmode_saved = cur == DHD_FLAG_MONITOR_MODE ? 0 : cur;
+        LOGI("wl: op_mode %d -> %d", cur, DHD_FLAG_MONITOR_MODE);
+    } else {
+        LOGW("wl: op_mode not set (%s); using the default radiotap interface",
+             strerror(cur < 0 ? -cur : -r));
+    }
+    r = if_flags(STA_IF, 1, NULL); /* dhd_open: firmware load, dhd_add_monitor_if */
     if (r < 0) { LOGE("wl: up %s: %s", STA_IF, strerror(-r)); return r; }
     char cap[1024];
     if (wl_iovar_getbuf(STA_IF, "cap", cap, sizeof(cap)) == 0) {
@@ -588,12 +616,20 @@ static int try_wl(int freq) {
     for (int i = 0; i < 50 && find_radiotap_if(mon.ifn) < 0; i++) usleep(100000);
     if (!mon.ifn[0]) { log_netifs("wl: no radiotap interface appeared"); return -ENODEV; }
     LOGI("wl: monitor interface %s", mon.ifn);
-    /* up radiotap0: dhd_monitor_open checks the firmware capability, sets WLC_SET_MONITOR */
+    /* up: dhd_monitor_open adds the capture bsscfg and sends WLC_SET_MONITOR 1 for it */
     if ((r = open_capture()) < 0) return r;
-    int32_t m = -1;
-    wl_ioctl(STA_IF, WLC_GET_MONITOR, &m, sizeof(m), 0);
-    LOGI("wl: WLC_GET_MONITOR = %d", m);
-    return tune(freq);
+    int32_t m = -1, ms = -1;
+    wl_ioctl(mon.ifn, WLC_GET_MONITOR, &m, sizeof(m), 0);
+    wl_ioctl(STA_IF, WLC_GET_MONITOR, &ms, sizeof(ms), 0);
+    LOGI("wl: WLC_GET_MONITOR %s=%d %s=%d", mon.ifn, m, STA_IF, ms);
+    if ((r = tune(freq)) < 0) return r;
+    char cs[64];
+    if (wl_iovar_getbuf(mon.ifn, "chanspec", cs, sizeof(cs)) == 0) {
+        uint32_t v;
+        memcpy(&v, cs, sizeof(v));
+        LOGI("wl: %s chanspec now 0x%x", mon.ifn, (unsigned)(v & 0xffff));
+    }
+    return 0;
 }
 
 static int try_nl_new(int freq) {
@@ -616,26 +652,10 @@ static int try_nl_new(int freq) {
     return tune(freq);
 }
 
-static int try_nl_set(int freq) {
-    mon.method = M_NL_SET;
-    int r = nl_open();
-    if (r < 0) return r;
-    if_flags(STA_IF, 0, NULL);
-    struct nlbuf m;
-    nl_begin(&m, NL80211_CMD_SET_INTERFACE, 0);
-    nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)if_index(STA_IF));
-    nl_put_u32(&m, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_MONITOR);
-    r = nl_xact(&m, NULL, NULL);
-    LOGI("nl: SET_INTERFACE %s monitor -> %d", STA_IF, r);
-    if (r < 0) return r;
-    strlcpy(mon.ifn, STA_IF, IFNAMSIZ);
-    mon.ifidx = if_index(mon.ifn);
-    if ((r = open_capture()) < 0) return r;
-    return tune(freq);
-}
-
 static int monitor_enable(int freq) {
-    int (*tries[])(int) = {try_wl, try_nl_new, try_nl_set};
+    /* Never retype wlan0 itself (nl80211 SET_INTERFACE): on bcmdhd that left wlan0 down and
+     * every framework scan failing after Wi-Fi came back. */
+    int (*tries[])(int) = {try_wl, try_nl_new};
     for (size_t i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
         int r = tries[i](freq);
         if (r == 0) {
@@ -952,6 +972,9 @@ static void do_action(const char *line) {
 /* ------------------------------------------------------------------ commands */
 
 static int hello_done;
+/* Set once every method failed: the chip will not change its mind before the next boot, and
+ * each attempt costs the phone its Wi-Fi for ~20 s, so later STARTs are refused at once. */
+static char unsupported_why[64];
 
 static void handle_line(char *line) {
     size_t l = strlen(line);
@@ -988,8 +1011,15 @@ static void handle_line(char *line) {
         int dwell = kv(line, "dwell_ms", v, sizeof(v)) ? atoi(v) : 250;
         int snap = kv(line, "snaplen", v, sizeof(v)) ? atoi(v) : 256;
         if (dwell < 50 || dwell > 5000 || snap < 128 || snap > 4096) { reply("ERR badarg dwell_ms/snaplen"); return; }
+        if (unsupported_why[0]) { reply("ERR unsupported %s", unsupported_why); return; }
         if (framework_release() < 0) { framework_restore(); reply("ERR internal could not turn the Wi-Fi framework off"); return; }
-        if (monitor_enable(ch[0]) < 0) { framework_restore(); reply("ERR unsupported monitor mode not available"); return; }
+        if (monitor_enable(ch[0]) < 0) {
+            framework_restore();
+            strlcpy(unsupported_why, "monitor mode not available on this chip or firmware", sizeof(unsupported_why));
+            LOGW("monitor mode unavailable; refusing further STARTs until reboot");
+            reply("ERR unsupported %s", unsupported_why);
+            return;
+        }
         memcpy(cl.ch, ch, sizeof(int) * (size_t)n);
         cl.nch = n; cl.chi = 0; cl.dwell = dwell; cl.snaplen = snap;
         cl.frames = cl.dropped = cl.badfcs = 0;
