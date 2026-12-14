@@ -172,6 +172,10 @@ While a capture runs the phone has no Wi-Fi connection. The daemon saves the Wi-
 dies, when the daemon restarts, or on the next boot. Data frames are cut to the 802.11 header.
 Pixel 8 is left out: its stock firmware has no monitor mode.
 
+The capture covers every BSS on the channel (probe requests included), on stock firmware: the
+daemon lifts bcmdhd's ART-BSSID filter through the runtime DHD `op_mode` flag. How that was found,
+what did not work, and the firmware/driver notes and tools: [docs/wifi-monitor-mode.md](docs/wifi-monitor-mode.md).
+
 Test from a computer (test images built with `WIFI_MONITOR_SHELL=1` only): `adb exec-out chaos_wifimon_test -t 30 "START channels=2412,2437,2462
 dwell_ms=500" > cap.pcap`, then open cap.pcap in Wireshark. Daemon log: `adb logcat -s chaos_wifimon`.
 
