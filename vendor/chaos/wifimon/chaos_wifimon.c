@@ -76,6 +76,8 @@
 /* bcmdhd ioctls (wlioctl_defs.h) */
 #define WLC_UP 2
 #define WLC_DOWN 3
+#define WLC_GET_PROMISC 9
+#define WLC_SET_PROMISC 10
 #define WLC_GET_MONITOR 107
 #define WLC_SET_MONITOR 108
 #define WLC_GET_VAR 262
@@ -115,6 +117,16 @@ static int if_flags(const char *ifn, int set_up, int *out_up) {
     if (out_up) *out_up = !!(ifr.ifr_flags & IFF_UP);
     if (set_up < 0) return 0;
     if (set_up) ifr.ifr_flags |= IFF_UP; else ifr.ifr_flags &= ~IFF_UP;
+    if (ioctl(ctl_sock, SIOCSIFFLAGS, &ifr) < 0) return -errno;
+    return 0;
+}
+
+static int if_promisc(const char *ifn, int on) {
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strlcpy(ifr.ifr_name, ifn, IFNAMSIZ);
+    if (ioctl(ctl_sock, SIOCGIFFLAGS, &ifr) < 0) return -errno;
+    if (on) ifr.ifr_flags |= IFF_PROMISC; else ifr.ifr_flags &= ~IFF_PROMISC;
     if (ioctl(ctl_sock, SIOCSIFFLAGS, &ifr) < 0) return -errno;
     return 0;
 }
@@ -567,6 +579,7 @@ static void monitor_teardown(void) {
         if (mon.ifn[0]) if_flags(mon.ifn, 0, NULL);
         if (is_art_if()) art_set_chan(5745, 80); /* the driver default, 0xe09b, for Quick Share */
         wl_setint(STA_IF, WLC_SET_MONITOR, 0);
+        if_promisc(STA_IF, 0); /* mpc and firmware promisc reset with the chip below */
         break;
     case M_NL_NEW: {
         if_flags(mon.ifn, 0, NULL);
@@ -649,6 +662,26 @@ static void log_netifs(const char *why) {
     LOGW("%s; interfaces (name/arphrd):%s", why, list);
 }
 
+/*
+ * With Wi-Fi off, wlan0 has no association and no scan, so the firmware's minimum power
+ * consumption mode (mpc) powers the radio down, and the ART capture bsscfg hears nothing.
+ * The firmware also needs promiscuous mode to pass frames not addressed to it. bcmdhd
+ * syncs WLC_SET_PROMISC from IFF_PROMISC on its station netdevs (ndo_set_rx_mode; the
+ * monitor netdev has no such hook), so set the flag on wlan0 too, or the next rx-mode
+ * update clears promisc again. Both reset when wlan0 goes down and the chip powers off.
+ */
+static void radio_prepare(void) {
+    int r = wl_iovar_setint(STA_IF, "mpc", 0);
+    if (r < 0) LOGW("wl: mpc 0: %s", strerror(-r));
+    if ((r = if_promisc(STA_IF, 1)) < 0) LOGW("wl: %s promisc flag: %s", STA_IF, strerror(-r));
+    if ((r = wl_setint(STA_IF, WLC_SET_PROMISC, 1)) < 0) LOGW("wl: WLC_SET_PROMISC: %s", strerror(-r));
+    char buf[64];
+    int32_t mpc = -1, pr = -1;
+    if (wl_iovar_getbuf(STA_IF, "mpc", buf, sizeof(buf)) == 0) memcpy(&mpc, buf, sizeof(mpc));
+    wl_ioctl(STA_IF, WLC_GET_PROMISC, &pr, sizeof(pr), 0);
+    LOGI("wl: mpc %d promisc %d", mpc, pr);
+}
+
 static int try_wl(int freq) {
     mon.method = M_WL;
     int r, cur = opmode_path ? opmode_read() : -ENOENT;
@@ -681,6 +714,7 @@ static int try_wl(int freq) {
     wl_ioctl(mon.ifn, WLC_GET_MONITOR, &m, sizeof(m), 0);
     wl_ioctl(STA_IF, WLC_GET_MONITOR, &ms, sizeof(ms), 0);
     LOGI("wl: WLC_GET_MONITOR %s=%d %s=%d", mon.ifn, m, STA_IF, ms);
+    radio_prepare();
     if (!art && (r = tune(freq)) < 0) return r;
     char cs[64];
     if (wl_iovar_getbuf(mon.ifn, "chanspec", cs, sizeof(cs)) == 0) {
@@ -734,7 +768,18 @@ static int monitor_enable(int freq) {
                 }
             }
         }
-        LOGW("%s: %s", method_name[mon.method], r == 0 ? "no frames within 3 s" : strerror(-r));
+        if (r == 0) {
+            /* Did anything reach the interface at all? (counters since the socket opened) */
+            struct tpacket_stats st = {0};
+            socklen_t l = sizeof(st);
+            if (mon.pkt >= 0 && getsockopt(mon.pkt, SOL_PACKET, PACKET_STATISTICS, &st, &l) == 0)
+                LOGW("%s: no frames on any probe channel (socket saw %u, dropped %u)",
+                     method_name[mon.method], st.tp_packets, st.tp_drops);
+            else
+                LOGW("%s: no frames on any probe channel", method_name[mon.method]);
+        } else {
+            LOGW("%s: %s", method_name[mon.method], strerror(-r));
+        }
         monitor_teardown();
     }
     return -ENOTSUP;
