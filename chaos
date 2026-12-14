@@ -185,7 +185,11 @@ save_new_keys() {
   echo "!! ChaOS phone needs a wipe + reflash to take another update."
 }
 
+# Debug images (userdebug/eng, or adb access to the Wi-Fi monitor socket) are never published.
+debug_build() { [[ ${BUILD_VARIANT:-user} != user || ${WIFI_MONITOR_SHELL:-0} == 1 ]]; }
+
 direct_upload_enabled() {
+  debug_build && return 1
   [[ ${DIRECT_UPLOAD:-1} == 1 && -n ${WASABI_BUCKET:-} && -n ${WASABI_REGION:-} \
      && -n ${WASABI_ACCESS_KEY:-} && -n ${WASABI_SECRET_KEY:-} ]]
 }
@@ -216,7 +220,12 @@ upload_from_droplet() {
 
 fetch() {
   load_run
-  mkdir -p releases logs
+  local dest=releases
+  if debug_build; then
+    dest=debug-releases
+    info "debug build (${BUILD_VARIANT:-user}$([[ ${WIFI_MONITOR_SHELL:-0} == 1 ]] && echo ", WIFI_MONITOR_SHELL")): downloading to $dest/, never published"
+  fi
+  mkdir -p "$dest" logs
   # img/install zips are skipped by default: the factory zip carries the same images and is what
   # the flasher and flash-all use. FETCH_ALL=1 downloads everything.
   local skip=(--exclude '*-img-*.zip' --exclude '*-install-*.zip' --exclude '*-install-*.zip.sig')
@@ -234,7 +243,7 @@ fetch() {
     (( free > need + 5000000 )) || { echo "not enough disk here: need $((need/1000000)) GB + 5 GB, have $((free/1000000)) GB" >&2; return 1; }
   fi
   info "downloading releases"
-  rsync -a --partial --progress ${skip[@]+"${skip[@]}"} -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" releases/ \
+  rsync -a --partial --progress ${skip[@]+"${skip[@]}"} -e "ssh $(ssh_opts)" "root@$DROPLET_IP:/build/releases/" "$dest/" \
     || { echo "download failed" >&2; return 1; }
   rsh 'cat /build/build.log' > "logs/build-$(date +%Y%m%d-%H%M%S).log" || true
   if rsh 'test -f /build/keys/.new'; then
@@ -516,6 +525,9 @@ EOF
   ssh-keygen -q -t ed25519 -N '' -C chaos-build -f "$STATE/id_ed25519"
   local name; name=$TAG-$(date +%Y%m%d-%H%M%S)
   save_run RUN_NAME "$name"; save_run STARTED "$(date +%s)"; save_run PRICE "$price"
+  # fetch decides about publishing from what this build was, not from fetch's own environment
+  save_run BUILD_VARIANT "${BUILD_VARIANT:-user}"; save_run WIFI_MONITOR_SHELL "${WIFI_MONITOR_SHELL:-0}"
+  save_run DIRECT_UPLOAD "$(direct_upload_enabled && echo 1 || echo 0)"
 
   ((detach)) || trap 'echo; info "cleaning up"; teardown' EXIT
 
