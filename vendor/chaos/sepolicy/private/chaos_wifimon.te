@@ -9,10 +9,11 @@ type chaos_wifimon_socket, file_type, coredomain_socket, mlstrustedobject;
 product_internal_prop(chaos_wifimon_prop)
 set_prop(chaos_wifimon, chaos_wifimon_prop)
 
-# Interface up/down, MAC and link type, bcmdhd "wl" ioctls (WLC_SET_MONITOR, chanspec).
+# Interface up/down, MAC and link type, bcmdhd "wl" ioctls (WLC_SET_MONITOR, chanspec) and
+# Android private commands (SIOCDEVPRIVATE+1: ART_SET_CHAN).
 allow chaos_wifimon self:global_capability_class_set { net_admin net_raw };
 allow chaos_wifimon self:udp_socket create_socket_perms;
-allowxperm chaos_wifimon self:udp_socket ioctl { SIOCGIFFLAGS SIOCSIFFLAGS SIOCGIFHWADDR SIOCGIFINDEX SIOCDEVPRIVATE };
+allowxperm chaos_wifimon self:udp_socket ioctl { SIOCGIFFLAGS SIOCSIFFLAGS SIOCGIFHWADDR SIOCGIFINDEX SIOCDEVPRIVATE 0x89f1 };
 # nl80211: monitor interfaces, channel, one public action frame + its TX status.
 allow chaos_wifimon self:netlink_generic_socket create_socket_perms_no_ioctl;
 # Capture from the radiotap interface.

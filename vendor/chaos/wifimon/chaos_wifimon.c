@@ -163,6 +163,23 @@ static int wl_setint(const char *ifn, uint32_t cmd, int32_t v) {
     return wl_ioctl(ifn, cmd, &v, sizeof(v), 1);
 }
 
+/* bcmdhd Android private command (wl_android_priv_cmd), e.g. "ART_SET_CHAN 6 2g 20". */
+static int android_priv_cmd(const char *ifn, const char *cmd) {
+    char buf[128];
+    struct { char *buf; int used_len; int total_len; } pc;
+    struct ifreq ifr;
+    memset(buf, 0, sizeof(buf));
+    strlcpy(buf, cmd, sizeof(buf));
+    pc.buf = buf;
+    pc.used_len = (int)strlen(buf) + 1;
+    pc.total_len = (int)sizeof(buf);
+    memset(&ifr, 0, sizeof(ifr));
+    strlcpy(ifr.ifr_name, ifn, IFNAMSIZ);
+    ifr.ifr_data = (void *)&pc;
+    if (ioctl(ctl_sock, SIOCDEVPRIVATE + 1, &ifr) < 0) return -errno;
+    return 0;
+}
+
 static int wl_iovar_setint(const char *ifn, const char *name, uint32_t v) {
     uint8_t buf[64];
     size_t n = strlen(name) + 1;
@@ -484,10 +501,42 @@ static int find_radiotap_if(char *out) {
     return found;
 }
 
+static bool is_art_if(void) { return !strncmp(mon.ifn, "wondertap", 9); }
+
+/* Sets the channel bcmdhd's ART interface opens on (dhd->monitor_chspec). The firmware
+ * refuses a chanspec change on the open ART bsscfg, so the caller reopens it. */
+static int art_set_chan(int freq, int bw) {
+    int band, ch = freq_to_chan(freq, &band);
+    if (ch < 0 || band == 6) return -EINVAL;
+    char cmd[48];
+    snprintf(cmd, sizeof(cmd), "ART_SET_CHAN %d %s %d", ch, band == 2 ? "2g" : "5g", bw);
+    int r = android_priv_cmd(STA_IF, cmd);
+    if (r < 0) LOGW("%s: %s", cmd, strerror(-r));
+    return r;
+}
+
+/* The packet socket survives the interface going down but carries ENETDOWN afterwards. */
+static void clear_sock_error(void) {
+    int e = 0;
+    socklen_t l = sizeof(e);
+    if (mon.pkt >= 0) getsockopt(mon.pkt, SOL_SOCKET, SO_ERROR, &e, &l);
+}
+
+static int art_tune(int freq) {
+    int r = art_set_chan(freq, 20);
+    if (r < 0) return r;
+    if_flags(mon.ifn, 0, NULL);          /* dhd_monitor_stop: ART bsscfg removed */
+    r = if_flags(mon.ifn, 1, NULL);      /* dhd_monitor_open: re-added on the new chanspec */
+    clear_sock_error();
+    return r;
+}
+
 static int tune(int freq) {
     int64_t t0 = now_ms();
     int r = -EINVAL;
-    if (mon.method == M_WL) {
+    if (mon.method == M_WL && is_art_if()) {
+        r = art_tune(freq);
+    } else if (mon.method == M_WL) {
         int band, ch = freq_to_chan(freq, &band);
         if (ch < 0) return -EINVAL;
         uint32_t cs = WL_CHANSPEC_BW_20 | (uint32_t)ch |
@@ -516,6 +565,7 @@ static void monitor_teardown(void) {
     switch (mon.method) {
     case M_WL:
         if (mon.ifn[0]) if_flags(mon.ifn, 0, NULL);
+        if (is_art_if()) art_set_chan(5745, 80); /* the driver default, 0xe09b, for Quick Share */
         wl_setint(STA_IF, WLC_SET_MONITOR, 0);
         break;
     case M_NL_NEW: {
@@ -571,8 +621,15 @@ static int open_capture(void) {
 
 /* Waits up to ms for one frame on mon.pkt (left in the socket). */
 static bool frames_flowing(int ms) {
-    struct pollfd p = {mon.pkt, POLLIN, 0};
-    return poll(&p, 1, ms) > 0;
+    int64_t until = now_ms() + ms;
+    for (int left = ms; left > 0; left = (int)(until - now_ms())) {
+        struct pollfd p = {mon.pkt, POLLIN, 0};
+        if (poll(&p, 1, left) <= 0) return false;
+        uint8_t b;
+        if (recv(mon.pkt, &b, 1, MSG_PEEK | MSG_DONTWAIT) > 0) return true;
+        clear_sock_error();
+    }
+    return false;
 }
 
 static void log_netifs(const char *why) {
@@ -617,12 +674,14 @@ static int try_wl(int freq) {
     if (!mon.ifn[0]) { log_netifs("wl: no radiotap interface appeared"); return -ENODEV; }
     LOGI("wl: monitor interface %s", mon.ifn);
     /* up: dhd_monitor_open adds the capture bsscfg and sends WLC_SET_MONITOR 1 for it */
+    bool art = is_art_if();
+    if (art && art_set_chan(freq, 20) == 0) mon.cur_freq = freq;
     if ((r = open_capture()) < 0) return r;
     int32_t m = -1, ms = -1;
     wl_ioctl(mon.ifn, WLC_GET_MONITOR, &m, sizeof(m), 0);
     wl_ioctl(STA_IF, WLC_GET_MONITOR, &ms, sizeof(ms), 0);
     LOGI("wl: WLC_GET_MONITOR %s=%d %s=%d", mon.ifn, m, STA_IF, ms);
-    if ((r = tune(freq)) < 0) return r;
+    if (!art && (r = tune(freq)) < 0) return r;
     char cs[64];
     if (wl_iovar_getbuf(mon.ifn, "chanspec", cs, sizeof(cs)) == 0) {
         uint32_t v;
@@ -1063,6 +1122,7 @@ static void serve_client(int lfd, int fd) {
             }
         }
         if (p[3].revents & POLLIN) handle_frame();
+        else if (p[3].revents & (POLLERR | POLLHUP)) clear_sock_error();
         if (p[0].revents & (POLLHUP | POLLERR)) break;
         if (p[0].revents & POLLIN) {
             ssize_t n = recv(fd, cl.in + cl.inlen, sizeof(cl.in) - 1 - cl.inlen, 0);
