@@ -116,16 +116,26 @@ teardown() {
     info "deleting temporary ssh key $SSH_KEY_ID"
     doctl compute ssh-key delete -f "$SSH_KEY_ID" || echo "WARNING: ssh key delete failed" >&2
   fi
-  local left i
+  # Only this run's droplet decides whether its state can go: parallel runs (one per device,
+  # each in its own .state-<dev>) share the tag, and keeping our state because of theirs left
+  # a stale run.env that blocked the next build.
+  local left i ours=""
   for i in 1 2 3 4 5 6; do
     left=$(doctl compute droplet list --tag-name "$TAG" --format ID --no-header 2>/dev/null || true)
-    [[ -z $left ]] && break; sleep 5
+    ours=""
+    [[ -n ${DROPLET_ID:-} ]] && grep -qx "$DROPLET_ID" <<<"$left" && ours=$DROPLET_ID
+    [[ -z $ours ]] && break; sleep 5
   done
+  if [[ -n $ours ]]; then
+    echo "WARNING: droplet $ours (this run) still exists; state kept. Retry ./chaos teardown or ./chaos nuke" >&2
+    return 0
+  fi
+  rm -rf "$STATE"
+  left=$(tr '\n' ' ' <<<"$left" | sed 's/ *$//')
   if [[ -n $left ]]; then
-    echo "WARNING: droplets tagged $TAG still exist: $left  (run ./chaos nuke)" >&2
+    info "this run's droplet is gone; other runs' $TAG droplets still billing: $left (./chaos status)"
   else
     info "no $TAG droplets left; billing stopped"
-    rm -rf "$STATE"
   fi
 }
 
