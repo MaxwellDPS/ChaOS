@@ -4,11 +4,29 @@
 # Lives on /product: vendor init files can't trigger on persist.chaos.dmd (an unexported,
 # system-side property), so these triggers are rejected there. Harmless on devices without
 # DM-daemon (init logs "service not found").
+#
+# DM-daemon serves IOemService/dm0. The modem_logging_control one-shots that the vendor's
+# init.modem_logging_control.rc starts (at boot, and on every modem-logging property change)
+# wait for that service forever when DM-daemon is off: each retries once a second, and every
+# retry makes hwservicemanager and init log an error. So with DM-daemon off they are
+# stopped too. /product actions run after /vendor's for the same trigger, so a stop here
+# lands right after the vendor's start.
 on property:persist.chaos.dmd=0
     stop DM-daemon
+    stop modem_logging_stop
+    stop modem_logging_enabled_change
+    stop modem_logging_start
 
 on property:persist.chaos.dmd=1
     start DM-daemon
 
 on property:sys.boot_completed=1 && property:persist.chaos.dmd=0
     stop DM-daemon
+    stop modem_logging_stop
+    stop modem_logging_enabled_change
+    stop modem_logging_start
+
+on property:vendor.sys.modem.logging.enable=* && property:persist.chaos.dmd=0
+    stop modem_logging_stop
+    stop modem_logging_enabled_change
+    stop modem_logging_start
