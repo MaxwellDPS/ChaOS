@@ -6,6 +6,8 @@
  *   C: START channels=<MHz,...> dwell_ms=<50..5000> snaplen=<128..4096>
  *                              S: OK, then a pcap stream (LINKTYPE 127, radiotap) until close
  *   C (while streaming, no reply): HOP channels=<list> dwell_ms=<n> | LOCK freq=<MHz> | STOP
+ *                              | STOP wifi=on  (the user turned Wi-Fi on: hand the chip back
+ *                                               and make sure station Wi-Fi comes up)
  *   C: ACTION freq=<MHz> dst=<mac> body=<hex>   (not while streaming)
  *                              S: OK acked=<0|1> | ERR <code> <text>
  *   Errors: ERR <busy|unsupported|version|internal|badarg|unavailable|ratelimit> <text>
@@ -496,12 +498,21 @@ static int framework_release(void) {
     return 0;
 }
 
-static void framework_restore(void) {
+static void framework_restore_ex(bool force_wifi_on) {
     char v[PROPERTY_VALUE_MAX];
     property_get(RESTORE_PROP, v, "");
-    if (!v[0]) return;
+    if (!v[0] && !force_wifi_on) return;
     int w = 0, s = 0;
+    if (!v[0]) strlcpy(v, "w1s0", sizeof(v));
     if (sscanf(v, "w%ds%d", &w, &s) == 2) {
+        /* The user switched Wi-Fi on while we held the chip: that wins over the saved state. */
+        if (force_wifi_on) {
+            /* Its bring-up ran into our monitor bsscfg and failed: restart it now rather than
+             * waiting out the 15 s check below. */
+            w = 1;
+            wifi_cmd("set-wifi-enabled", "disabled");
+            sleep(2);
+        }
         LOGI("restoring framework state %s", v);
         if (s) wifi_cmd("set-scan-always-available", "enabled");
         if (w) wifi_cmd("set-wifi-enabled", "enabled");
@@ -526,6 +537,8 @@ static void framework_restore(void) {
     }
     property_set(RESTORE_PROP, "");
 }
+
+static void framework_restore(void) { framework_restore_ex(false); }
 
 /* ------------------------------------------------------------------ monitor control */
 
@@ -837,6 +850,15 @@ static int monitor_enable(int freq) {
                 }
             }
         }
+        if (r == 0 && mon.method == M_WL && is_art_if() && mon.all_bss) {
+            /* The ART tap is open with the driver filter lifted: that is a working monitor on
+             * quiet air (no access point in range), not a missing feature. Keep it, so an
+             * automatic start in a dead zone does not lock monitor mode out until reboot. */
+            if (mon.cur_freq != freq) tune(freq);
+            LOGW("monitor mode on via %s, interface %s, %d MHz; no frames yet (quiet air?)",
+                 method_name[mon.method], mon.ifn, mon.cur_freq);
+            return 0;
+        }
         if (r == 0) {
             /* Did anything reach the interface at all? (counters since the socket opened) */
             struct tpacket_stats st = {0};
@@ -993,7 +1015,7 @@ static void arm_timer(void) {
     timerfd_settime(cl.tfd, 0, &its, NULL);
 }
 
-static void stop_streaming(void) {
+static void stop_streaming_ex(bool wifi_on) {
     if (!cl.streaming) return;
     cl.streaming = false;
     LOGI("capture stopped: %llu frames, %llu dropped (slow client), %llu bad FCS",
@@ -1002,8 +1024,11 @@ static void stop_streaming(void) {
     memset(&z, 0, sizeof(z));
     timerfd_settime(cl.tfd, 0, &z, NULL);
     monitor_teardown();
-    framework_restore();
+    if (wifi_on) LOGI("client: user turned Wi-Fi on; handing the chip back");
+    framework_restore_ex(wifi_on);
 }
+
+static void stop_streaming(void) { stop_streaming_ex(false); }
 
 static void handle_frame(void) {
     uint8_t b[8192];
@@ -1162,7 +1187,12 @@ static void handle_line(char *line) {
         return;
     }
     if (cl.streaming) {
-        if (!strncmp(line, "STOP", 4)) { stop_streaming(); shutdown(cl.fd, SHUT_RDWR); return; }
+        if (!strncmp(line, "STOP", 4)) {
+            bool on = kv(line, "wifi", v, sizeof(v)) && !strcmp(v, "on");
+            stop_streaming_ex(on);
+            shutdown(cl.fd, SHUT_RDWR);
+            return;
+        }
         if (!strncmp(line, "LOCK ", 5) && kv(line, "freq", v, sizeof(v))) {
             int f = atoi(v), band;
             if (freq_to_chan(f, &band) >= 0) { cl.ch[0] = f; cl.nch = 1; arm_timer(); tune(f); }
