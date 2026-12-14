@@ -23,8 +23,16 @@
  * firmware loads it is radiotap0; the 4390's legacy preinit ignores op_mode, so in practice it
  * is wondertap0. Opening either one (dhd_monitor_open) sends WLC_SET_MONITOR 1 to the
  * firmware for that interface. wondertap0 additionally adds an ART bsscfg on its own
- * chanspec (default 0xe09b) with no BSSID filter unless one was set (ART_BSSID). So tuning
- * goes to the capture interface itself: tuning wlan0 leaves the capture bsscfg where it was.
+ * chanspec (default 0xe09b). So tuning goes to the capture interface itself: tuning wlan0
+ * leaves the capture bsscfg where it was.
+ *
+ * The firmware sends every frame it hears up the monitor path, but in ART mode the driver
+ * (dhd_linux_rx.c, the radiotap sanity check) drops every non-control frame whose A3 is not
+ * the ART BSSID, unless dhd op_mode has DHD_FLAG_MONITOR_MODE. The DHD "op_mode" iovar sets
+ * that field at run time without reloading anything, so once wondertap0 is open we OR the flag
+ * in and the capture carries all BSSes, probe requests included. dhd_monitor_open branches on
+ * the same flag (it would skip the ART setup), so it is cleared around every reopen and before
+ * the interface goes down, and at start-up if a previous instance died with it set.
  * op_mode goes back to its previous value before Wi-Fi is handed back (teardown, and at
  * start-up after a crash), or station Wi-Fi would come up with monitor firmware.
  *
@@ -169,6 +177,47 @@ static int wl_ioctl(const char *ifn, uint32_t cmd, void *buf, uint32_t len, int 
     ifr.ifr_data = (void *)&req;
     if (ioctl(ctl_sock, SIOCDEVPRIVATE, &ifr) < 0) return -errno;
     return 0;
+}
+
+/* DHD (host driver) iovar: the same ioctl with DHD_IOCTL_MAGIC, handled by dhd_common.c. */
+#define DHD_IOCTL_MAGIC 0x00444944
+#define DHD_GET_VAR 2
+#define DHD_SET_VAR 3
+static int dhd_iovar(const char *ifn, const char *name, int32_t *val, int set) {
+    char buf[64];
+    size_t n = strlen(name) + 1;
+    if (n + sizeof(*val) > sizeof(buf)) return -EINVAL;
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, name, n);
+    if (set) memcpy(buf + n, val, sizeof(*val));
+    struct {
+        wl_ioctl_t ioc;
+        uint32_t driver;
+    } req;
+    struct ifreq ifr;
+    memset(&req, 0, sizeof(req));
+    memset(&ifr, 0, sizeof(ifr));
+    req.ioc.cmd = set ? DHD_SET_VAR : DHD_GET_VAR;
+    req.ioc.buf = buf;
+    req.ioc.len = set ? (uint32_t)(n + sizeof(*val)) : sizeof(buf);
+    req.ioc.set = (uint8_t)set;
+    req.driver = DHD_IOCTL_MAGIC;
+    strlcpy(ifr.ifr_name, ifn, IFNAMSIZ);
+    ifr.ifr_data = (void *)&req;
+    if (ioctl(ctl_sock, SIOCDEVPRIVATE, &ifr) < 0) return -errno;
+    if (!set) memcpy(val, buf, sizeof(*val));
+    return 0;
+}
+
+/* Runtime dhd op_mode monitor flag (see the header comment). Returns 0 or -errno. */
+static int dhd_monitor_flag(bool on) {
+    int32_t v = 0;
+    int r = dhd_iovar(STA_IF, "op_mode", &v, 0);
+    if (r < 0) return r;
+    int32_t want = on ? (v | DHD_FLAG_MONITOR_MODE) : (v & ~DHD_FLAG_MONITOR_MODE);
+    if (want == v) return 0;
+    if (want <= 0) return -EINVAL; /* the iovar refuses 0; never leave monitor-only */
+    return dhd_iovar(STA_IF, "op_mode", &want, 1);
 }
 
 static int wl_setint(const char *ifn, uint32_t cmd, int32_t v) {
@@ -490,7 +539,8 @@ static struct {
     int pkt;
     int cur_freq;
     int opmode_saved; /* op_mode to put back, -1 when we have not changed it */
-} mon = {M_NONE, "", 0, -1, 0, -1};
+    bool all_bss;     /* we set DHD_FLAG_MONITOR_MODE in the runtime dhd op_mode */
+} mon = {M_NONE, "", 0, -1, 0, -1, false};
 
 static int find_radiotap_if(char *out) {
     DIR *d = opendir("/sys/class/net");
@@ -515,6 +565,20 @@ static int find_radiotap_if(char *out) {
 
 static bool is_art_if(void) { return !strncmp(mon.ifn, "wondertap", 9); }
 
+/* With the ART interface open: lift the driver's A3 == ART BSSID filter. */
+static void art_all_bss(bool on) {
+    if (on == mon.all_bss) return;
+    int r = dhd_monitor_flag(on);
+    if (r < 0) {
+        LOGW("dhd op_mode monitor flag %s: %s%s", on ? "on" : "off", strerror(-r),
+             on ? " (capture limited to the ART BSSID)" : "");
+        if (on) return;
+    }
+    mon.all_bss = on;
+    static int logged;
+    if (logged < 4) { LOGI("dhd op_mode monitor flag %s", on ? "on: all BSSes" : "off"); logged++; }
+}
+
 /* Sets the channel bcmdhd's ART interface opens on (dhd->monitor_chspec). The firmware
  * refuses a chanspec change on the open ART bsscfg, so the caller reopens it. */
 static int art_set_chan(int freq, int bw) {
@@ -537,8 +601,11 @@ static void clear_sock_error(void) {
 static int art_tune(int freq) {
     int r = art_set_chan(freq, 20);
     if (r < 0) return r;
+    bool all = mon.all_bss;
+    art_all_bss(false);                  /* dhd_monitor_open must take the ART path */
     if_flags(mon.ifn, 0, NULL);          /* dhd_monitor_stop: ART bsscfg removed */
     r = if_flags(mon.ifn, 1, NULL);      /* dhd_monitor_open: re-added on the new chanspec */
+    if (all && r == 0) art_all_bss(true);
     clear_sock_error();
     return r;
 }
@@ -576,6 +643,7 @@ static void monitor_teardown(void) {
     if (mon.pkt >= 0) { close(mon.pkt); mon.pkt = -1; }
     switch (mon.method) {
     case M_WL:
+        art_all_bss(false);
         if (mon.ifn[0]) if_flags(mon.ifn, 0, NULL);
         if (is_art_if()) art_set_chan(5745, 80); /* the driver default, 0xe09b, for Quick Share */
         wl_setint(STA_IF, WLC_SET_MONITOR, 0);
@@ -710,6 +778,7 @@ static int try_wl(int freq) {
     bool art = is_art_if();
     if (art && art_set_chan(freq, 20) == 0) mon.cur_freq = freq;
     if ((r = open_capture()) < 0) return r;
+    if (art) art_all_bss(true);
     int32_t m = -1, ms = -1;
     wl_ioctl(mon.ifn, WLC_GET_MONITOR, &m, sizeof(m), 0);
     wl_ioctl(STA_IF, WLC_GET_MONITOR, &ms, sizeof(ms), 0);
@@ -1203,6 +1272,15 @@ int main(void) {
     /* A previous instance may have died mid-capture: leave monitor mode, put station firmware
      * back (op_mode first, with wlan0 down), restore Wi-Fi. */
     wl_setint(STA_IF, WLC_SET_MONITOR, 0);
+    {
+        int32_t v = 0;
+        if (dhd_iovar(STA_IF, "op_mode", &v, 0) == 0 && (v & DHD_FLAG_MONITOR_MODE) &&
+            (v & ~DHD_FLAG_MONITOR_MODE)) {
+            int r = dhd_monitor_flag(false);
+            LOGW("dhd op_mode monitor flag was left on (%d); cleared: %s", v,
+                 r < 0 ? strerror(-r) : "ok");
+        }
+    }
     if (opmode_read() == DHD_FLAG_MONITOR_MODE) {
         if_flags(STA_IF, 0, NULL);
         int r = opmode_write(0);
