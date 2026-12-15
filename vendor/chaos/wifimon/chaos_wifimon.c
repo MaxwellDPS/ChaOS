@@ -931,6 +931,7 @@ static struct {
     bool streaming;
     int snaplen;
     int ch[MAX_CH];
+    uint8_t bad[MAX_CH];      /* failed tunes per channel this session; 2 = skipped */
     int nch, chi, dwell;
     int tfd;
     uint64_t frames, dropped, badfcs;
@@ -1014,6 +1015,21 @@ static void arm_timer(void) {
     }
     timerfd_settime(cl.tfd, 0, &its, NULL);
 }
+
+/* Next channel in the hop. A channel the radio refuses (regulatory: 12/13 in the US, DFS for
+ * the ART tap) is dropped after its second failure, and the hop moves straight on rather than
+ * idling out the dwell: on komodo ~20 of the app's 38 channels failed and wasted over half of
+ * every cycle. If every channel fails, stay put and try again next tick. */
+static void hop_next(void) {
+    for (int k = 0; k < cl.nch; k++) {
+        cl.chi = (cl.chi + 1) % cl.nch;
+        if (cl.bad[cl.chi] >= 2) continue;
+        if (tune(cl.ch[cl.chi]) == 0) return;
+        if (++cl.bad[cl.chi] >= 2) LOGW("dropping %d MHz from the hop: tune keeps failing", cl.ch[cl.chi]);
+    }
+}
+
+static void reset_bad(void) { memset(cl.bad, 0, sizeof(cl.bad)); }
 
 static void stop_streaming_ex(bool wifi_on) {
     if (!cl.streaming) return;
@@ -1200,7 +1216,7 @@ static void handle_line(char *line) {
         }
         if (!strncmp(line, "HOP ", 4)) {
             int ch[MAX_CH], n = parse_channels(kv(line, "channels", v, sizeof(v)), ch);
-            if (n > 0) { memcpy(cl.ch, ch, sizeof(int) * (size_t)n); cl.nch = n; cl.chi = 0; }
+            if (n > 0) { memcpy(cl.ch, ch, sizeof(int) * (size_t)n); cl.nch = n; cl.chi = 0; reset_bad(); }
             if (kv(line, "dwell_ms", v, sizeof(v))) { int d = atoi(v); if (d >= 50 && d <= 5000) cl.dwell = d; }
             arm_timer();
             tune(cl.ch[0]);
@@ -1225,6 +1241,7 @@ static void handle_line(char *line) {
         }
         memcpy(cl.ch, ch, sizeof(int) * (size_t)n);
         cl.nch = n; cl.chi = 0; cl.dwell = dwell; cl.snaplen = snap;
+        reset_bad();
         cl.frames = cl.dropped = cl.badfcs = 0;
         cl.streaming = true;
         reply("OK");
@@ -1260,10 +1277,7 @@ static void serve_client(int lfd, int fd) {
         }
         if (p[2].revents & POLLIN) {
             uint64_t x;
-            if (read(cl.tfd, &x, sizeof(x)) > 0 && cl.streaming && cl.nch > 1) {
-                cl.chi = (cl.chi + 1) % cl.nch;
-                tune(cl.ch[cl.chi]);
-            }
+            if (read(cl.tfd, &x, sizeof(x)) > 0 && cl.streaming && cl.nch > 1) hop_next();
         }
         if (p[3].revents & POLLIN) handle_frame();
         else if (p[3].revents & (POLLERR | POLLHUP)) clear_sock_error();
