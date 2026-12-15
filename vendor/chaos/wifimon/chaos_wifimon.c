@@ -553,7 +553,8 @@ static struct {
     int cur_freq;
     int opmode_saved; /* op_mode to put back, -1 when we have not changed it */
     bool all_bss;     /* we set DHD_FLAG_MONITOR_MODE in the runtime dhd op_mode */
-} mon = {M_NONE, "", 0, -1, 0, -1, false};
+    bool want_all_bss; /* the session wants it set; all_bss is only the current state */
+} mon = {M_NONE, "", 0, -1, 0, -1, false, false};
 
 static int find_radiotap_if(char *out) {
     DIR *d = opendir("/sys/class/net");
@@ -614,7 +615,11 @@ static void clear_sock_error(void) {
 static int art_tune(int freq) {
     int r = art_set_chan(freq, 20);
     if (r < 0) return r;
-    bool all = mon.all_bss;
+    /* Restore from want_all_bss, not from the flag's state on entry: a channel the radio
+     * refuses leaves the flag off here, and the next tune would then keep it off for the
+     * rest of the session (komodo drive, 2026-12-15: ~41 frames in the first seconds, then
+     * nothing but the ART BSSID for 5 min). */
+    bool all = mon.want_all_bss;
     art_all_bss(false);                  /* dhd_monitor_open must take the ART path */
     if_flags(mon.ifn, 0, NULL);          /* dhd_monitor_stop: ART bsscfg removed */
     r = if_flags(mon.ifn, 1, NULL);      /* dhd_monitor_open: re-added on the new chanspec */
@@ -656,6 +661,7 @@ static void monitor_teardown(void) {
     if (mon.pkt >= 0) { close(mon.pkt); mon.pkt = -1; }
     switch (mon.method) {
     case M_WL:
+        mon.want_all_bss = false;
         art_all_bss(false);
         if (mon.ifn[0]) if_flags(mon.ifn, 0, NULL);
         if (is_art_if()) art_set_chan(5745, 80); /* the driver default, 0xe09b, for Quick Share */
@@ -791,7 +797,7 @@ static int try_wl(int freq) {
     bool art = is_art_if();
     if (art && art_set_chan(freq, 20) == 0) mon.cur_freq = freq;
     if ((r = open_capture()) < 0) return r;
-    if (art) art_all_bss(true);
+    if (art) { mon.want_all_bss = true; art_all_bss(true); }
     int32_t m = -1, ms = -1;
     wl_ioctl(mon.ifn, WLC_GET_MONITOR, &m, sizeof(m), 0);
     wl_ioctl(STA_IF, WLC_GET_MONITOR, &ms, sizeof(ms), 0);
@@ -850,7 +856,7 @@ static int monitor_enable(int freq) {
                 }
             }
         }
-        if (r == 0 && mon.method == M_WL && is_art_if() && mon.all_bss) {
+        if (r == 0 && mon.method == M_WL && is_art_if() && mon.want_all_bss) {
             /* The ART tap is open with the driver filter lifted: that is a working monitor on
              * quiet air (no access point in range), not a missing feature. Keep it, so an
              * automatic start in a dead zone does not lock monitor mode out until reboot. */
