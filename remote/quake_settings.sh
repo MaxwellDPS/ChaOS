@@ -4,7 +4,7 @@
 #  1) Copies vendor/chaos/settings/quake/java/*.java -> packages/apps/Settings/src/com/android/settings/chaos/
 #     and vendor/chaos/settings/quake/res/{xml,values,drawable}/* -> packages/apps/Settings/res/...
 #     (all files are chaos_* / *Chaos* names; overwritten on every run so edits here take effect).
-#  2) Adds a "ChaOS" category + entry at the top of res/xml/development_settings.xml
+#  2) Adds a "ChaOS" category + entry at the bottom of res/xml/development_settings.xml
 #     (once; guarded by a marker), and removes the System > ChaOS entry older builds added
 #     to res/xml/system_dashboard_fragment.xml.
 #
@@ -58,12 +58,19 @@ if 'android:key="chaos_settings"' in stripped:
 
 s = open(devx).read()
 if mark in s:
-    print("quake_settings: Developer options > ChaOS already present")
+    # Builds before 2026-12-16 put it at the top (order -1000); the tree is reused, so move it.
+    moved = s.replace('android:key="chaos_category"\n        android:title="@string/chaos_settings_category"\n        android:order="-1000">',
+                      'android:key="chaos_category"\n        android:title="@string/chaos_settings_category"\n        android:order="100000">')
+    if moved != s:
+        open(devx, "w").write(moved)
+        print("quake_settings: moved Developer options > ChaOS to the bottom")
+    else:
+        print("quake_settings: Developer options > ChaOS already present")
     sys.exit(0)
 anchor = 'android:key="development_prefs_screen"'
 if s.count(anchor) != 1:
     sys.exit("quake_settings: development_prefs_screen not found")
-# Right after the root element's opening tag; order -1000 puts it above every stock category.
+# Right after the root element's opening tag; order 100000 puts it below every stock category.
 m = re.search(re.escape(anchor) + r'[^>]*>\n', s)
 if not m:
     sys.exit("quake_settings: end of the development_prefs_screen tag not found")
@@ -72,7 +79,7 @@ add = f'''
     <PreferenceCategory
         android:key="chaos_category"
         android:title="@string/chaos_settings_category"
-        android:order="-1000">
+        android:order="100000">
 
         <Preference
             android:key="chaos_settings"

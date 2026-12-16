@@ -26,7 +26,7 @@ Feed messages: see `PAYLOAD.md` (type `chaos.quake.alert`, v1).
 ## Files
 - `java/*.java` -> `packages/apps/Settings/src/com/android/settings/chaos/`
 - `res/{xml,values,drawable}/*` -> `packages/apps/Settings/res/...`
-- `development_settings.xml` gets a "ChaOS" category at the top of Developer options (`android:order=-1000`); the System entry older builds added is removed
+- `development_settings.xml` gets a "ChaOS" category at the bottom of Developer options (`android:order=100000`); the System entry older builds added is removed
 
 ## Rebuilding the app
     cd ~/source/android-research/quake-alert
