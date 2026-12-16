@@ -15,3 +15,4 @@ flasher/releases.json
 debug-releases/
 # Build-time switches written by remote/*.sh
 vendor/chaos/*/.enabled
+releases-held/

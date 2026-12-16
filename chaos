@@ -1015,6 +1015,16 @@ host_sync() {
       elif [[ -f $f ]]; then files+=("$f")
       fi
     done
+    # A full OTA whose COW doesn't fit in super beside the running slot can't be sideloaded:
+    # recovery falls back to overwriting the running slot, which left komodo at "Your device is
+    # corrupt" on 2026-12-16 (2026121605 grew product by 293 MB). See branding/ota_space.py.
+    f="$rel/$dev-ota_update-$b.zip"
+    [[ -f $f ]] || f=${ota_base:+$ota_base$dev-ota_update-$b.zip}
+    if [[ -n $f ]] && ! python3 -I branding/ota_space.py "$f"; then
+      [[ ${ALLOW_COW_OVERFLOW:-0} == 1 ]] \
+        || die "$dev $b: this OTA can't be sideloaded from recovery (COW doesn't fit in super). Flash the factory image instead, or publish anyway with ALLOW_COW_OVERFLOW=1"
+      info "WARNING: $dev $b: OTA COW doesn't fit in super; publishing anyway (ALLOW_COW_OVERFLOW=1). Don't sideload it; flash the factory image"
+    fi
     for f in "$rel/$dev-stable" "$rel/$dev-beta" "$rel/$dev-testing" "$rel/$dev-alpha"; do
       [[ -f $f ]] && files+=("$f")
       # Updater with "Security preview" on asks for <dev>-<channel>-security-preview; ChaOS has
