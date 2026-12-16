@@ -181,6 +181,15 @@ for tag in "${!TAG_DEVICES[@]}"; do
     line='$(call inherit-product, vendor/chaos/chaos.mk)'
     grep -qF "$line" "$pmk" || printf '\n# ChaOS\n%s\n' "$line" >> "$pmk"
     echo "overlay added to $pmk"
+    # OTA snapshot (COW) compression: zstd instead of GrapheneOS's lz4. A sideloaded OTA has to
+    # fit its whole COW in super beside the running slot; with lz4 the 2026121605 OTA was 29 MB
+    # over and the sideload ended at "Your device is corrupt" (branding/ota_space.py has the
+    # numbers). Set it where adevtool sets it; an inherited makefile can't override that.
+    vabc=vendor/adevtool/config/mk/google_devices/common/device-common-gs201-plus.mk
+    grep -qE '^PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := (lz4|zstd)$' "$vabc" \
+      || { echo "VABC compression setting not found in $vabc" >&2; exit 1; }
+    sed -i 's/^PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := lz4$/PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := zstd/' "$vabc"
+    echo "OTA snapshot compression: $(grep -E '^PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD' "$vabc")"
     bash /build/chaos/remote/shannon.sh "$dev" "$SRC" "${SHANNON_DIAG:-0}"
     bash /build/chaos/remote/dmd.sh "$dev" "$SRC" "${DMD:-1}"
     lunch "$dev-cur-${BUILD_VARIANT:-user}"

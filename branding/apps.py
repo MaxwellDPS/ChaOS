@@ -14,6 +14,7 @@ import argparse
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
@@ -156,6 +157,17 @@ def cmd_add(a):
         shutil.rmtree(d)
     d.mkdir(parents=True)
     shutil.copy2(apk, d / f"{name}.apk")
+    # Every ChaOS device is arm64. A platform-signed APK is re-signed by the build anyway, so drop
+    # the other ABIs' native libs: they are dead weight in /product (Flock-You 0.1.22+ carried
+    # 71 MB of x86/x86_64/armeabi-v7a, AI Edge Gallery 106 MB of x86_64), and product growth is
+    # what made the 2026121605 OTA too big to sideload. Presigned APKs can't be changed.
+    stripped = 0
+    if a.cert == "platform" and "arm64-v8a" in info["abis"] and len(info["abis"]) > 1:
+        before = (d / f"{name}.apk").stat().st_size
+        subprocess.run(["zip", "-q", "-d", str(d / f"{name}.apk")]
+                       + [f"lib/{abi}/*" for abi in info["abis"] if abi != "arm64-v8a"], check=True)
+        stripped = before - (d / f"{name}.apk").stat().st_size
+        info["abis"] = ["arm64-v8a"]
     conf = {
         "apk": f"{name}.apk",
         "package": info["package"],
@@ -175,6 +187,8 @@ def cmd_add(a):
     print(f"  {len(info['permissions'])} permissions allowlisted"
           + (", runtime permissions pre-granted" if a.grant_runtime else "")
           + (", exempt from battery optimization" if a.power_save_allowlist else ""))
+    if stripped:
+        print(f"  dropped non-arm64 native libs: {stripped // 1000000} MB smaller")
     if a.cert == "platform":
         print("  note: platform-signed apps can only be updated by OS updates (store updates fail the signature check)")
     if info["abis"] and "arm64-v8a" not in info["abis"]:

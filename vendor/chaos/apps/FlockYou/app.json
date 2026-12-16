@@ -56,10 +56,7 @@
     "com.flockyou.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
   ],
   "abis": [
-    "arm64-v8a",
-    "armeabi-v7a",
-    "x86",
-    "x86_64"
+    "arm64-v8a"
   ],
   "debuggable": false
 }
