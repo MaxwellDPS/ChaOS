@@ -255,19 +255,20 @@ fetch() {
 # ---------------------------------------------------------------- app push (no OS build)
 # Update one OEM app on a connected ChaOS phone over adb, signed with that device's
 # platform key from secrets/keys.tar.gz.enc. Android installs it as an update to the
-# system app (in /data); it stays privileged. Undo with: ./chaos app revert <Name>.
+# system app (in /data); it stays privileged. Undo with: ./chaos app revert <Name> --wipe.
 cmd_app_push() {
   local action=$1; shift
-  local name="" apk="" serial=${ANDROID_SERIAL:-}
+  local name="" apk="" serial=${ANDROID_SERIAL:-} wipe=0
   while [[ $# -gt 0 ]]; do
     case $1 in
       --apk) apk=$2; shift 2 ;;
+      --wipe) wipe=1; shift ;;
       -s|--serial) serial=$2; shift 2 ;;
       -*) die "unknown option $1" ;;
       *) name=$1; shift ;;
     esac
   done
-  [[ -n $name ]] || die "usage: ./chaos app push <Name> [--apk file.apk] [-s serial] | app revert <Name>"
+  [[ -n $name ]] || die "usage: ./chaos app push <Name> [--apk file.apk] [-s serial] | app revert <Name> --wipe"
   local conf=vendor/chaos/apps/$name/app.json
   [[ -f $conf ]] || die "no OEM app '$name' (see ./chaos app list)"
   local pkg cert
@@ -282,8 +283,15 @@ cmd_app_push() {
   [[ -n $chaos_name ]] || die "the connected phone ($dev) is not running ChaOS"
 
   if [[ $action == revert ]]; then
+    # Reverting is a downgrade to the image's copy, and Android clears a system app's data
+    # (settings, history) on that downgrade even with -k: seen on komodo 2026-12-15 for
+    # Flock-You 0.1.14->0.1.12 and 0.1.16->0.1.14. To move to a newer image, sideload it
+    # instead: an image whose copy is the same or newer replaces the pushed update and the
+    # data stays. So revert asks for --wipe.
+    ((wipe)) || die "reverting $pkg wipes its data (settings, history) when the image's copy is older; to move to a newer image just sideload it. Pass --wipe to revert anyway"
     info "removing the pushed update of $pkg on $dev (back to the version in the OS image)"
-    "${A[@]}" uninstall "$pkg" || die "revert failed (is there a pushed update? ./chaos app push installs one)"
+    "${A[@]}" shell pm uninstall "$pkg" | grep -q Success \
+      || die "revert failed (is there a pushed update? ./chaos app push installs one)"
     "${A[@]}" shell dumpsys package "$pkg" | grep -m1 -E 'codePath=' | sed 's/^ */now: /'
     return
   fi
@@ -362,7 +370,7 @@ cmd_app_push() {
     echo "$missing" | sed 's/^/!!   /'
   fi
   echo "note: this update in /data overrides the copy in the OS image until a newer versionCode ships"
-  echo "      in an OS update, or you run ./chaos app revert $name."
+  echo "      in an OS update, or you run ./chaos app revert $name --wipe (drops its data)."
 }
 
 # ---------------------------------------------------------------- build
@@ -1177,7 +1185,7 @@ customize (takes effect on the next build/resume):
                   (--reset to remove)
   app add <apk> [--cert platform|presigned] [--no-privileged] [--grant-runtime] [--power-save-allowlist]
   app push <Name> [--apk file.apk]   sign with the device's platform key and install over adb (no OS build)
-  app revert <Name>                  remove a pushed update (back to the OS image's version)
+  app revert <Name> --wipe           remove a pushed update (back to the OS image's version; wipes app data)
                   bake in an OEM app with system permissions
   app list | app rm <Name>
 install:
