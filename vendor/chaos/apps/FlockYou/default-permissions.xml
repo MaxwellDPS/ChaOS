@@ -5,7 +5,6 @@
         <permission name="android.permission.BLUETOOTH_SCAN" fixed="false"/>
         <permission name="android.permission.BLUETOOTH_CONNECT" fixed="false"/>
         <permission name="android.permission.NEARBY_WIFI_DEVICES" fixed="false"/>
-        <permission name="android.permission.READ_CELL_BROADCASTS" fixed="false"/>
         <permission name="android.permission.ACCESS_FINE_LOCATION" fixed="false"/>
         <permission name="android.permission.ACCESS_COARSE_LOCATION" fixed="false"/>
         <permission name="android.permission.ACCESS_BACKGROUND_LOCATION" fixed="false"/>
@@ -13,5 +12,6 @@
         <permission name="android.permission.CAMERA" fixed="false"/>
         <permission name="android.permission.RECORD_AUDIO" fixed="false"/>
         <permission name="android.permission.READ_PHONE_STATE" fixed="false"/>
+        <permission name="android.permission.READ_CELL_BROADCASTS" fixed="false"/>
     </exception>
 </exceptions>
