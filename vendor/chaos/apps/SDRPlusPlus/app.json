@@ -1,0 +1,21 @@
+{
+  "apk": "SDRPlusPlus.apk",
+  "package": "org.sdrpp.sdrpp",
+  "version": "1.2.1",
+  "cert": "presigned",
+  "privileged": false,
+  "grant_runtime": false,
+  "power_save_allowlist": false,
+  "permissions": [
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.INTERNET"
+  ],
+  "abis": [
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86",
+    "x86_64"
+  ],
+  "debuggable": true
+}
