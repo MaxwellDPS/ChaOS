@@ -2,7 +2,7 @@
   "apk": "AIEdgeGallery.apk",
   "package": "com.google.ai.edge.gallery",
   "version": "1.0.24",
-  "cert": "presigned",
+  "cert": "platform",
   "privileged": false,
   "grant_runtime": false,
   "power_save_allowlist": false,

@@ -3,7 +3,7 @@
 android_app_import {
     name: "ChaOS_AIEdgeGallery",
     apk: "AIEdgeGallery/AIEdgeGallery.apk",
-    presigned: true,
+    certificate: "platform",
     product_specific: true,
     dex_preopt: { enabled: false },
 }
