@@ -190,6 +190,37 @@ for tag in "${!TAG_DEVICES[@]}"; do
       || { echo "VABC compression setting not found in $vabc" >&2; exit 1; }
     sed -i 's/^PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := lz4$/PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := zstd/' "$vabc"
     echo "OTA snapshot compression: $(grep -E '^PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD' "$vabc")"
+    # update_engine: let a recovery sideload finish when it had to fall back to overwriting the
+    # running slot (COW didn't fit in super). PreparePartitionsForUpdate cancels the snapshot
+    # update (state None) and sets recovery_fallback_to_direct_update_, but PostinstallRunnerAction
+    # still calls MapAllPartitions -> MapAllSnapshots, which refuses in state None. The install
+    # then aborts with ErrorCode::kPostInstallMountError (63) after the running slot is already
+    # overwritten: no bootable slot ("Your device is corrupt"). Seen on komodo 2026-12-16.
+    ue=system/update_engine/aosp/dynamic_partition_control_android.cc
+    if ! grep -q 'ChaOS: recovery fallback' "$ue"; then
+      python3 - "$ue" <<'PYEOF'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = """  if (!target_supports_snapshot_) {
+    return true;
+  }
+  return GetSnapshotManager()->MapAllSnapshots(kMapSnapshotTimeout);"""
+new = """  if (!target_supports_snapshot_) {
+    return true;
+  }
+  // ChaOS: recovery fallback to a direct update has no snapshots to map.
+  if (recovery_fallback_to_direct_update_) {
+    LOG(INFO) << "Recovery fell back to a direct update, no snapshots to map";
+    return true;
+  }
+  return GetSnapshotManager()->MapAllSnapshots(kMapSnapshotTimeout);"""
+if s.count(old) != 1:
+    sys.exit("update_engine: MapAllPartitions not found as expected in " + p)
+open(p, "w").write(s.replace(old, new))
+PYEOF
+    fi
+    grep -q 'ChaOS: recovery fallback' "$ue" || { echo "update_engine fallback patch missing" >&2; exit 1; }
+    echo "update_engine: recovery fallback patch in place"
     bash /build/chaos/remote/shannon.sh "$dev" "$SRC" "${SHANNON_DIAG:-0}"
     bash /build/chaos/remote/dmd.sh "$dev" "$SRC" "${DMD:-1}"
     lunch "$dev-cur-${BUILD_VARIANT:-user}"
