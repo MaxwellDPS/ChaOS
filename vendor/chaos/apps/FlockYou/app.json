@@ -1,7 +1,7 @@
 {
   "apk": "FlockYou.apk",
   "package": "com.flockyou",
-  "version": "0.1.19-oem",
+  "version": "0.1.22-oem",
   "cert": "platform",
   "privileged": true,
   "grant_runtime": true,
@@ -56,7 +56,10 @@
     "com.flockyou.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
   ],
   "abis": [
-    "arm64-v8a"
+    "arm64-v8a",
+    "armeabi-v7a",
+    "x86",
+    "x86_64"
   ],
   "debuggable": false
 }
