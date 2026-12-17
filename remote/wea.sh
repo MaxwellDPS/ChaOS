@@ -5,7 +5,7 @@
 # WEA_SHELL=1 also enables the adb trigger (ShellReceiver, res/values/config.xml shell_trigger);
 # keep that for test images. WEA_FEED_PUBKEY (comma- or space-separated base64 EC P-256 SPKI keys, from
 # tools/wea_feed.py keygen) makes the feed accept only signed envelopes; empty = unsigned alerts.
-# WEA_FEED_URL presets the feed URL in Settings (e.g. ws://192.168.0.58:8765/wea/ws on dev builds);
+# WEA_FEED_URL presets the feed URL in Settings (default in config.env: wss://os.chaos.com.co/feeds/wea/ws);
 # WEA_FEED_ON=1 (dev builds) makes "Monitor feed" and every feed alert type default ON
 # (res/values/config.xml default_feed_enabled / default_types_enabled); otherwise they default off.
 # Either way a choice the user has made in Settings wins. chaos.mk keys off vendor/chaos/wea/.enabled.

@@ -1150,6 +1150,24 @@ host_sync() {
   [[ -n $HOST_DOMAIN ]] && info "published: https://$HOST_DOMAIN/"
 }
 
+# ChaOS Alert Console (android-research/alert-console) at https://$HOST_DOMAIN/alerts/.
+# Console at /alerts/ (lock with Cloudflare Access); phone feeds at /feeds/ (Access bypass).
+host_alerts() {
+  host_load
+  [[ -n ${HOST_IP:-} ]] || die "no host yet: ./chaos host up"
+  [[ -n $HOST_DOMAIN ]] || die "set HOST_DOMAIN in config.env"
+  local src=${ALERTD_SRC:-$HERE/../android-research/alert-console}
+  [[ -f $src/alertd.py ]] || die "alert console not found at $src (set ALERTD_SRC)"
+  local pub="https://$HOST_DOMAIN/feeds"
+  info "uploading alert console from $src"
+  hrsync -a --delete --exclude '__pycache__' --exclude '*.jsonl' --exclude '*.pem' --exclude '.DS_Store' \
+    "$src/" "root@$HOST_IP:/root/alertd-src/"
+  hrsync -q host/alertd.sh "root@$HOST_IP:/root/alertd.sh"
+  hsh "bash /root/alertd.sh $pub" </dev/null 2>&1 | tail -6
+  info "console: https://$HOST_DOMAIN/alerts/   (Cloudflare Access: protect)"
+  info "phones:  ${pub/https/wss}/wea/ws   ${pub/https/wss}/quake/ws   (Access: bypass /feeds)"
+}
+
 host_status() {
   host_load; need_doctl
   doctl compute droplet list --tag-name "$HTAG" --format ID,Name,PublicIPv4,SizeSlug,Status
@@ -1176,8 +1194,9 @@ cmd_host() {
   case ${1:-} in
     up) host_up ;; sync) host_sync ;; status) host_status ;; down) host_down ;;
     allow-me) host_allow_me ;;
+    alerts) host_alerts ;;
     ssh) host_load; hsh -t ;;
-    *) die "usage: ./chaos host up|sync|status|ssh|allow-me|down" ;;
+    *) die "usage: ./chaos host up|sync|status|alerts|ssh|allow-me|down" ;;
   esac
 }
 
@@ -1207,6 +1226,8 @@ host:
   host sync       publish the newest release per device (web flasher, factory zips, OTAs)
   host status     droplet, tunnel and web checks (incl. that direct access is blocked)
   host allow-me   allow SSH to the host from this machine's current IP
+  host alerts     deploy the alert console (../android-research/alert-console, or ALERTD_SRC)
+                  to https://HOST_DOMAIN/alerts/ (lock it with Cloudflare Access)
   host ssh | host down
 build:
   sizes           list droplet sizes that can build (>=32 GiB RAM, >=300 GB disk)

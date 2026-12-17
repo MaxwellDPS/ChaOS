@@ -148,6 +148,20 @@ Host these on `UPDATE_URL` (any static server): `<dev>-ota_update-<BUILD>.zip`,
 `<dev>-factory-<BUILD>.zip(.sig)` and the `<dev>-stable/beta/testing` metadata files from the
 release dir.
 
+## Alert console on the host
+
+`./chaos host alerts` deploys `../android-research/alert-console` (or `ALERTD_SRC`) to the host
+droplet as the `chaos-alertd` service on 127.0.0.1:8765, behind nginx and the Cloudflare tunnel:
+
+| Path | What | Cloudflare Access |
+|---|---|---|
+| `https://os.chaos.com.co/alerts/` | console + admin API | protect |
+| `https://os.chaos.com.co/feeds/` | phone feeds only: `{wea,quake}/{ws,alerts,ack}` | bypass |
+
+Phone defaults: `wss://os.chaos.com.co/feeds/wea/ws` (`WEA_FEED_URL`) and
+`wss://os.chaos.com.co/feeds/quake/ws` (baked into `QuakeAlert.apk`:
+`./gradlew assembleGmsRelease -PquakeDefaultUrl=… -PquakeDefaultOn=true`).
+
 ## Wi-Fi monitor mode (WIFI_MONITOR=1, Pixel 9 family)
 
 `vendor/chaos/wifimon` adds `chaos_wifimon`, a small root daemon (NET_ADMIN/NET_RAW only, own

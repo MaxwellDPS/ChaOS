@@ -103,6 +103,8 @@ server {
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options nosniff always;
     }
+    # Alert console at /alerts/, if installed (./chaos host alerts; glob: absent is fine).
+    include /etc/nginx/chaos-alerts*.conf;
     include /etc/nginx/chaos-ota.conf;
     # Build artifacts never change once published (the build number is in the name).
     location ~ \.zip(\.sig)?$ {
