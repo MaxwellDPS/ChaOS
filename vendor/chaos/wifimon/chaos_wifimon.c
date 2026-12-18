@@ -626,6 +626,7 @@ static void clear_sock_error(void) {
 }
 
 static int art_tune(int freq) {
+    int64_t t0 = now_ms();
     int r = art_set_chan(freq, 20);
     if (r < 0) return r;
     /* Restore from want_all_bss, not from the flag's state on entry: a channel the radio
@@ -633,11 +634,22 @@ static int art_tune(int freq) {
      * rest of the session (komodo drive, 2026-12-15: ~41 frames in the first seconds, then
      * nothing but the ART BSSID for 5 min). */
     bool all = mon.want_all_bss;
+    int64_t t1 = now_ms();
     art_all_bss(false);                  /* dhd_monitor_open must take the ART path */
+    int64_t t2 = now_ms();
     if_flags(mon.ifn, 0, NULL);          /* dhd_monitor_stop: ART bsscfg removed */
+    int64_t t3 = now_ms();
     r = if_flags(mon.ifn, 1, NULL);      /* dhd_monitor_open: re-added on the new chanspec */
+    int64_t t4 = now_ms();
     if (all && r == 0) art_all_bss(true);
     clear_sock_error();
+    static int logged;                   /* where a hop's ~120 ms goes */
+    if (r == 0 && logged < 6) {
+        LOGI("hop cost: set-chan %lld, flag off %lld, down %lld, up %lld, flag on %lld ms",
+             (long long)(t1 - t0), (long long)(t2 - t1), (long long)(t3 - t2), (long long)(t4 - t3),
+             (long long)(now_ms() - t4));
+        logged++;
+    }
     return r;
 }
 
@@ -861,6 +873,13 @@ static int monitor_enable(int freq) {
                 if (frames_flowing(1500)) {
                     uint8_t h[16] = {0};
                     ssize_t n = recv(mon.pkt, h, sizeof(h), MSG_PEEK | MSG_DONTWAIT);
+                    int seen = mon.cur_freq;
+                    /* The probe may have moved off a quiet requested channel. Go back: a
+                     * one-channel session never hops, so it would stay on the probe channel
+                     * and label every frame with it (komodo, 2026-12-18: START channels=5180
+                     * captured 2437 for the whole session). */
+                    if (seen != freq && tune(freq) < 0) LOGW("could not return to %d MHz after the probe", freq);
+                    if (seen != freq) LOGI("frames first seen on %d MHz; capturing on %d MHz", seen, mon.cur_freq);
                     LOGI("monitor mode on via %s, interface %s, %d MHz; first frame seen (%zd B peeked), header "
                          "%02x %02x %02x %02x %02x %02x %02x %02x",
                          method_name[mon.method], mon.ifn, mon.cur_freq, n,
