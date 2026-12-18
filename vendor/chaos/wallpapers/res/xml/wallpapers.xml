@@ -7,6 +7,7 @@
         <static-wallpaper id="wp_chaos_03" src="@drawable/wp_chaos_03" title="@string/wp_chaos_03" subtitle1="@string/source_own"/>
         <static-wallpaper id="wp_chaos_04" src="@drawable/wp_chaos_04" title="@string/wp_chaos_04" subtitle1="@string/source_own"/>
         <static-wallpaper id="wp_chaos_05" src="@drawable/wp_chaos_05" title="@string/wp_chaos_05" subtitle1="@string/source_own"/>
+        <static-wallpaper id="wp_chaos_06" src="@drawable/wp_chaos_06" title="@string/wp_chaos_06" subtitle1="@string/source_own"/>
     </category>
     <category id="chaos_flight" title="@string/cat_flight" thumbnail="@drawable/wp_flight_01">
         <static-wallpaper id="wp_flight_01" src="@drawable/wp_flight_01" title="@string/wp_flight_01" subtitle1="@string/source"/>

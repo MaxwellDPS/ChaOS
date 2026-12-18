@@ -126,4 +126,5 @@ def orbit(out):
     lum = ImageChops.multiply(lum, hole.filter(ImageFilter.GaussianBlur(24))); lum.paste(w, (wx, wy), w)
     finish(lum, out, warm)
 
-{"eye": eye, "constellation": constellation, "orbit": orbit}[sys.argv[1]](sys.argv[2])
+if __name__ == "__main__":
+    {"eye": eye, "constellation": constellation, "orbit": orbit}[sys.argv[1]](sys.argv[2])
