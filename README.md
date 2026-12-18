@@ -31,6 +31,8 @@ Each change takes effect on the next `./chaos build` or `./chaos resume`. `./cha
 ./chaos bootanim --zip bootanimation.zip     # ready-made zip (must be stored/uncompressed)
 ./chaos wallpaper my.png                     # default wallpaper (>= 2856 px long edge); --reset for stock
 python3 branding/make_wallpaper.py out.png   # generate a ChaOS-style wallpaper
+python3 branding/make_wallpaper_instruments.py orbit out.png  # ChaOS originals: orbit|eye|constellation,
+                                             # plus make_wallpaper_waterfall.py and make_wallpaper_attractor.py
 ./chaos wallpapers ~/Downloads/chaos-bgs     # wallpaper collection (categories in branding/wallpapers.tsv)
 
 ./chaos app add MyApp.apk                    # privileged + platform-signed (full system permissions)
@@ -45,7 +47,8 @@ python3 branding/make_wallpaper.py out.png   # generate a ChaOS-style wallpaper
 The wallpaper collection is `vendor/chaos/wallpapers/` (module `ChaOSWallpapers`), a partner
 customization package. The wallpaper picker shows each category in `branding/wallpapers.tsv` as a
 collection of built-in wallpapers. Photos are resized to 1440 px wide with their EXIF data removed.
-Edit the map and rerun `./chaos wallpapers <dir>` to add, move or drop photos.
+Edit the map and rerun `./chaos wallpapers <dir>` to add, move or drop photos. The first category, ChaOS, holds
+the originals in `branding/wallpapers-chaos/` (made by the `make_wallpaper_*.py` generators); Orbit is the default wallpaper.
 
 Builds also leave out GrapheneOS's Auditor and Info apps (`remote/brand.sh`), and turn auto-rotate
 off by default on a new install (`vendor/chaos/rro/ChaOSSettingsProviderOverlay`).
