@@ -83,7 +83,7 @@ def hookecho(out):
     for r in range(300, 3600, 300): d.ellipse([sx - r, sy - r, sx + r, sy + r], outline=60, width=2)
     for a in range(0, 360, 15):
         d.line([(sx, sy), (sx + 3600 * math.cos(math.radians(a)), sy + 3600 * math.sin(math.radians(a)))], fill=36, width=1)
-    wd = word(int(W * .26), 150); lines.paste(wd, (int(W * .93 - wd.width), int(H * .865)), wd)
+    wd = word(int(W * .26), 150); lines.paste(wd, (int(W * .80 - wd.width), int(H * .865)), wd)
     img = ImageChops.screen(radar, colour(lines))
     box = Image.new("L", (W, H), 0); d = ImageDraw.Draw(box)                      # warning polygon round the hook
     hx, hy = cx * q, cy * q

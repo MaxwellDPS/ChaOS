@@ -41,7 +41,7 @@ for y in range(TOP, H, 9):
 font = load_font(360); tw = int(d.textlength("ChaOS", font=font))
 word = Image.new("L", (tw + 40, 420), 0); ImageDraw.Draw(word).text((20, 10), "ChaOS", font=font, fill=255)
 word = word.crop(word.getbbox())
-word = word.resize((int(W * .74), int(word.height * W * .74 / word.width * 1.55)), Image.LANCZOS)
+word = word.resize((int(W * .60), int(word.height * W * .60 / word.width * 1.55)), Image.LANCZOS)
 wx, wy = (W - word.width) // 2, int(H * .50)
 d.rectangle([wx - 26, wy - 40, wx + word.width + 26, wy + word.height + 40], fill=0)
 sig.paste(255, (wx, wy), word)
