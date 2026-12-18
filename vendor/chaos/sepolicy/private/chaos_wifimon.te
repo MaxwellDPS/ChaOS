@@ -8,6 +8,8 @@ init_daemon_domain(chaos_wifimon)
 type chaos_wifimon_socket, file_type, coredomain_socket, mlstrustedobject;
 product_internal_prop(chaos_wifimon_prop)
 set_prop(chaos_wifimon, chaos_wifimon_prop)
+# adb may read the session records (counts and times; see chaos_wifimon.c). Read only.
+get_prop(shell, chaos_wifimon_prop)
 
 # Interface up/down, MAC and link type, bcmdhd "wl" ioctls (WLC_SET_MONITOR, chanspec) and
 # Android private commands (SIOCDEVPRIVATE+1: ART_SET_CHAN).

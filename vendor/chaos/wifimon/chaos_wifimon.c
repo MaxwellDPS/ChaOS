@@ -10,6 +10,15 @@
  *                                               and make sure station Wi-Fi comes up)
  *   C: ACTION freq=<MHz> dst=<mac> body=<hex>   (not while streaming)
  *                              S: OK acked=<0|1> | ERR <code> <text>
+ *   C: STATS                   (not while streaming; a ChaOS addition to v1)
+ *                              S: OK last=<none|start=.. end=.. frames=.. dropped=.. badfcs=..>
+ *
+ * Proof that a capture ran, readable afterwards with `adb shell getprop` (counts and times
+ * only, never frame contents; logcat alone rotates away within hours):
+ *   persist.chaos.wifimon.last    the last finished session: start= end= (Unix seconds)
+ *                                 frames= dropped= badfcs=. If the daemon died mid-capture:
+ *                                 the last progress note plus ended=crash.
+ *   persist.chaos.wifimon.active  while capturing: start= frames= at=, refreshed every 5 min.
  *   Errors: ERR <busy|unsupported|version|internal|badarg|unavailable|ratelimit> <text>
  *
  * Taking the chip: the Wi-Fi framework is switched off (`cmd wifi set-wifi-enabled disabled`,
@@ -80,6 +89,9 @@
 #define SOCK_NAME "chaos_wifi_monitor"
 #define STA_IF "wlan0"
 #define RESTORE_PROP "persist.chaos.wifimon.restore"
+#define LAST_PROP "persist.chaos.wifimon.last"
+#define ACTIVE_PROP "persist.chaos.wifimon.active"
+#define ACTIVE_EVERY_S 300
 #define OUTBUF_SZ (2 * 1024 * 1024)
 #define ARPHRD_RADIOTAP 803
 
@@ -942,7 +954,37 @@ static struct {
     int tfd;
     uint64_t frames, dropped, badfcs;
     int64_t last_action;
+    time_t started, noted; /* wall clock: session start, last ACTIVE_PROP refresh */
 } cl;
+
+/* Session records for after-the-fact checks (see the header). Values stay under PROP_VALUE_MAX. */
+static void note_active(void) {
+    char v[PROPERTY_VALUE_MAX];
+    cl.noted = time(NULL);
+    snprintf(v, sizeof(v), "start=%lld frames=%llu at=%lld", (long long)cl.started,
+             (unsigned long long)cl.frames, (long long)cl.noted);
+    property_set(ACTIVE_PROP, v);
+}
+
+static void note_finished(void) {
+    char v[PROPERTY_VALUE_MAX];
+    snprintf(v, sizeof(v), "start=%lld end=%lld frames=%llu dropped=%llu badfcs=%llu",
+             (long long)cl.started, (long long)time(NULL), (unsigned long long)cl.frames,
+             (unsigned long long)cl.dropped, (unsigned long long)cl.badfcs);
+    property_set(LAST_PROP, v);
+    property_set(ACTIVE_PROP, "");
+}
+
+/* At start-up: a session the previous instance never finished becomes the last session. */
+static void note_recover(void) {
+    char a[PROPERTY_VALUE_MAX], v[PROPERTY_VALUE_MAX];
+    property_get(ACTIVE_PROP, a, "");
+    if (!a[0]) return;
+    snprintf(v, sizeof(v), "%.*s ended=crash", (int)(sizeof(v) - 13), a);
+    property_set(LAST_PROP, v);
+    property_set(ACTIVE_PROP, "");
+    LOGW("previous instance died mid-capture (%s)", a);
+}
 
 static int out_space(void) { return (int)(OUTBUF_SZ - cl.out_len); }
 
@@ -1042,6 +1084,7 @@ static void stop_streaming_ex(bool wifi_on) {
     cl.streaming = false;
     LOGI("capture stopped: %llu frames, %llu dropped (slow client), %llu bad FCS",
          (unsigned long long)cl.frames, (unsigned long long)cl.dropped, (unsigned long long)cl.badfcs);
+    note_finished();
     struct itimerspec z;
     memset(&z, 0, sizeof(z));
     timerfd_settime(cl.tfd, 0, &z, NULL);
@@ -1250,6 +1293,8 @@ static void handle_line(char *line) {
         reset_bad();
         cl.frames = cl.dropped = cl.badfcs = 0;
         cl.streaming = true;
+        cl.started = time(NULL);
+        note_active();
         reply("OK");
         uint32_t gh[6] = {0xa1b2c3d4, 0x00040002, 0, 0, (uint32_t)snap, 127};
         out_put(gh, sizeof(gh));
@@ -1257,6 +1302,12 @@ static void handle_line(char *line) {
         return;
     }
     if (!strncmp(line, "ACTION ", 7)) { do_action(line); return; }
+    if (!strncmp(line, "STATS", 5)) {
+        char last[PROPERTY_VALUE_MAX];
+        property_get(LAST_PROP, last, "");
+        reply("OK last=%s", last[0] ? last : "none");
+        return;
+    }
     if (!strncmp(line, "STOP", 4)) return;
     reply("ERR badarg unknown command");
 }
@@ -1276,7 +1327,8 @@ static void serve_client(int lfd, int fd) {
             {cl.tfd, POLLIN, 0},
             {cl.streaming ? mon.pkt : -1, POLLIN, 0},
         };
-        if (poll(p, 4, -1) < 0) { if (errno == EINTR) continue; break; }
+        if (poll(p, 4, cl.streaming ? 60000 : -1) < 0) { if (errno == EINTR) continue; break; }
+        if (cl.streaming && time(NULL) - cl.noted >= ACTIVE_EVERY_S) note_active();
         if (p[1].revents & POLLIN) { /* one client at a time */
             int o = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
             if (o >= 0) { const char *b = "ERR busy another client is connected\n"; send(o, b, strlen(b), MSG_NOSIGNAL); close(o); }
@@ -1337,6 +1389,7 @@ int main(void) {
         LOGW("op_mode was left in monitor mode; reset to 0: %s", r < 0 ? strerror(-r) : "ok");
     }
     framework_restore();
+    note_recover();
     int lfd = android_get_control_socket(SOCK_NAME);
     if (lfd < 0) { LOGE("no control socket %s", SOCK_NAME); return 1; }
     if (listen(lfd, 2) < 0) { LOGE("listen: %s", strerror(errno)); return 1; }

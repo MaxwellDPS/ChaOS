@@ -197,6 +197,12 @@ what did not work, and the firmware/driver notes and tools: [docs/wifi-monitor-m
 Test from a computer (test images built with `WIFI_MONITOR_SHELL=1` only): `adb exec-out chaos_wifimon_test -t 30 "START channels=2412,2437,2462
 dwell_ms=500" > cap.pcap`, then open cap.pcap in Wireshark. Daemon log: `adb logcat -s chaos_wifimon`.
 
+Did a capture run? The daemon keeps a record that outlives logcat, readable on any image:
+`adb shell getprop persist.chaos.wifimon.last` gives the last finished session (`start=` and
+`end=` in Unix seconds, `frames=`, `dropped=`, `badfcs=`; `ended=crash` if the daemon died
+mid-capture) and `persist.chaos.wifimon.active` the session in progress, refreshed every 5
+minutes. Counts and times only. A client can ask for the same with `STATS` before `START`.
+
 ## WEA alerts (WEA=1)
 
 `vendor/chaos/wea` adds **System → ChaOS → WEA Alerts** (`ChaOS_Wea`, `com.chaos.wea`, no launcher

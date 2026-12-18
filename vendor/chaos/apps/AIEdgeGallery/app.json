@@ -1,7 +1,7 @@
 {
   "apk": "AIEdgeGallery.apk",
   "package": "com.google.ai.edge.gallery",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "cert": "platform",
   "privileged": false,
   "grant_runtime": false,
