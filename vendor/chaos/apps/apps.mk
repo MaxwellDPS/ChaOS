@@ -3,4 +3,5 @@ PRODUCT_PACKAGES += \
     ChaOS_AIEdgeGallery \
     ChaOS_FlockYou \
     ChaOS_QuakeAlert \
+    ChaOS_RFAnalyzer \
     ChaOS_SDRPlusPlus
