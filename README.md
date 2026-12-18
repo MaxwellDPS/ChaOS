@@ -200,8 +200,9 @@ dwell_ms=500" > cap.pcap`, then open cap.pcap in Wireshark. Daemon log: `adb log
 Did a capture run? The daemon keeps a record that outlives logcat, readable on any image:
 `adb shell getprop persist.chaos.wifimon.last` gives the last finished session (`start=` and
 `end=` in Unix seconds, `frames=`, `dropped=`, `badfcs=`; `ended=crash` if the daemon died
-mid-capture) and `persist.chaos.wifimon.active` the session in progress, refreshed every 5
-minutes. Counts and times only. A client can ask for the same with `STATS` before `START`.
+mid-capture) and `persist.chaos.wifimon.active` the session in progress, refreshed 10 seconds in
+and then every 30 seconds. Counts and times only. Do not judge a capture by `/proc/net/dev`: bcmdhd
+keeps no counters for `wondertap0`, so it reads 0 while frames arrive. A client can ask for the same with `STATS` before `START`.
 
 ## WEA alerts (WEA=1)
 

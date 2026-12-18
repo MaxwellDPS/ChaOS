@@ -18,7 +18,7 @@
  *   persist.chaos.wifimon.last    the last finished session: start= end= (Unix seconds)
  *                                 frames= dropped= badfcs=. If the daemon died mid-capture:
  *                                 the last progress note plus ended=crash.
- *   persist.chaos.wifimon.active  while capturing: start= frames= at=, refreshed every 5 min.
+ *   persist.chaos.wifimon.active  while capturing: start= frames= at=, refreshed 10 s in, then every 30 s.
  *   Errors: ERR <busy|unsupported|version|internal|badarg|unavailable|ratelimit> <text>
  *
  * Taking the chip: the Wi-Fi framework is switched off (`cmd wifi set-wifi-enabled disabled`,
@@ -91,7 +91,8 @@
 #define RESTORE_PROP "persist.chaos.wifimon.restore"
 #define LAST_PROP "persist.chaos.wifimon.last"
 #define ACTIVE_PROP "persist.chaos.wifimon.active"
-#define ACTIVE_EVERY_S 300
+#define ACTIVE_FIRST_S 10   /* first refresh: a session that gets no frames shows early */
+#define ACTIVE_EVERY_S 30
 #define OUTBUF_SZ (2 * 1024 * 1024)
 #define ARPHRD_RADIOTAP 803
 
@@ -860,7 +861,7 @@ static int monitor_enable(int freq) {
                 if (frames_flowing(1500)) {
                     uint8_t h[16] = {0};
                     ssize_t n = recv(mon.pkt, h, sizeof(h), MSG_PEEK | MSG_DONTWAIT);
-                    LOGI("monitor mode on via %s, interface %s, %d MHz; first frame %zd B, header "
+                    LOGI("monitor mode on via %s, interface %s, %d MHz; first frame seen (%zd B peeked), header "
                          "%02x %02x %02x %02x %02x %02x %02x %02x",
                          method_name[mon.method], mon.ifn, mon.cur_freq, n,
                          h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
@@ -1327,8 +1328,8 @@ static void serve_client(int lfd, int fd) {
             {cl.tfd, POLLIN, 0},
             {cl.streaming ? mon.pkt : -1, POLLIN, 0},
         };
-        if (poll(p, 4, cl.streaming ? 60000 : -1) < 0) { if (errno == EINTR) continue; break; }
-        if (cl.streaming && time(NULL) - cl.noted >= ACTIVE_EVERY_S) note_active();
+        if (poll(p, 4, cl.streaming ? 5000 : -1) < 0) { if (errno == EINTR) continue; break; }
+        if (cl.streaming && time(NULL) - cl.noted >= (cl.noted == cl.started ? ACTIVE_FIRST_S : ACTIVE_EVERY_S)) note_active();
         if (p[1].revents & POLLIN) { /* one client at a time */
             int o = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
             if (o >= 0) { const char *b = "ERR busy another client is connected\n"; send(o, b, strlen(b), MSG_NOSIGNAL); close(o); }
