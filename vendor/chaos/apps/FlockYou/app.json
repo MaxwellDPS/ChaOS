@@ -1,12 +1,14 @@
 {
   "apk": "FlockYou.apk",
   "package": "com.flockyou",
-  "version": "0.1.44-oem",
+  "version": "0.1.59-oem",
   "cert": "platform",
   "privileged": true,
   "grant_runtime": true,
   "power_save_allowlist": true,
   "permissions": [
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
     "android.permission.BLUETOOTH",
     "android.permission.BLUETOOTH_ADMIN",
     "android.permission.BLUETOOTH_SCAN",
