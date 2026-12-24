@@ -73,7 +73,8 @@ APKs are gitignored (they're too large for GitHub) and `app.json` is tracked.
 have a self-updater that reads that file (Flock-You 0.1.58 and later, Settings > App updates), so a phone
 with an older version needs one `app push` or OS update first. It refuses a debuggable APK, a version
 older than the live one, and new permissions: a new *privileged* permission needs the allowlist in the
-OS image, so that still takes an OS build. `--dry-run` signs and prints the update files only.
+OS image, so that still takes an OS build. New Flock-You releases are published by a GitHub workflow
+(docs/auto-release.md, "App updates"). `--dry-run` signs and prints the update files only.
 
 `https://$HOST_DOMAIN/update.html` installs the published version over USB from Chrome or Edge (WebUSB
 ADB), so a phone needs no command line for that first update. Nothing is wiped.

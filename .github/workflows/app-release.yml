@@ -1,0 +1,61 @@
+# Publishes each new Flock-You release to phones over the air, without an OS build: signs the OEM
+# APK with every device's platform key and points the update files at it (./chaos app publish).
+# Fully unattended; see docs/auto-release.md, "App updates".
+name: App release
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"   # publishes only when there is a newer Flock-You release
+  workflow_dispatch:               # also started by Flock-You's release workflow
+    inputs:
+      force:
+        description: Try again a release that failed twice
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'MaxwellDPS/ChaOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    env:
+      DEVICES: komodo shiba
+      FORCE: ${{ inputs.force && '1' || '0' }}
+      GH_TOKEN: ${{ github.token }}
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up
+        env:
+          CHAOS_CONFIG_ENV: ${{ secrets.CHAOS_CONFIG_ENV }}
+        run: ci/auto-release.sh setup
+
+      - name: Check for a new Flock-You release
+        id: check
+        run: ci/auto-release.sh app-check
+
+      - name: Sign and publish
+        if: steps.check.outputs.publish == 'yes'
+        env:
+          APP_TAG: ${{ steps.check.outputs.tag }}
+          APP_ASSET: ${{ steps.check.outputs.asset }}
+          APP_DIGEST: ${{ steps.check.outputs.digest }}
+          CHAOS_KEYS_PASSPHRASE: ${{ secrets.CHAOS_KEYS_PASSPHRASE }}
+          CHAOS_HOST_ENV: ${{ secrets.CHAOS_HOST_ENV }}
+          CHAOS_HOST_SSH_KEY: ${{ secrets.CHAOS_HOST_SSH_KEY }}
+        run: ci/auto-release.sh app-publish
+
+      - name: Clean up
+        if: always()
+        run: ci/auto-release.sh cleanup

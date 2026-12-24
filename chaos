@@ -436,7 +436,12 @@ cmd_app_publish() {
 
   local live old
   for dev in $devices; do
-    live=$(curl -sS -o "$tmp/$dev.old" -w '%{http_code}' "https://$HOST_DOMAIN/apps/$pkg/$dev.json") || die "can't reach $HOST_DOMAIN"
+    # The bucket holds a copy of each live update file (Cloudflare may refuse the public one to a
+    # GitHub runner). Without one there, ask the host.
+    live=$(curl -sS -o "$tmp/$dev.old" -w '%{http_code}' "https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/apps/$pkg/$dev.json") \
+      || die "can't reach the bucket"
+    [[ $live == 200 ]] || live=$(curl -sS -o "$tmp/$dev.old" -w '%{http_code}' "https://$HOST_DOMAIN/apps/$pkg/$dev.json") \
+      || die "can't reach $HOST_DOMAIN"
     case $live in
       200) old=$(jq -er .versionCode "$tmp/$dev.old") || die "$dev: the live update file is not readable"
            (( code >= old )) || die "$dev already has versionCode $old, newer than $code" ;;
@@ -495,7 +500,10 @@ cmd_app_publish() {
   local keep key
   for dev in $devices; do
     curl -sf "https://$HOST_DOMAIN/apps/$pkg/$dev.json" | cmp -s - "$tmp/$dev/$dev.json" \
+      || hsh "curl -sf http://127.0.0.1/apps/$pkg/$dev.json" | cmp -s - "$tmp/$dev/$dev.json" \
       || die "$dev: https://$HOST_DOMAIN/apps/$pkg/$dev.json does not serve the new version"
+    wasabi s3 cp --only-show-errors --content-type application/json --cache-control no-cache \
+      "$tmp/$dev/$dev.json" "s3://$WASABI_BUCKET/apps/$pkg/$dev.json" || die "$dev: could not copy the update file to the bucket"
     # Keep the version before this one: a phone may be downloading it right now.
     keep=$({ cat "$tmp/$dev/$dev.json"; cat "$tmp/$dev.old" 2>/dev/null || true; } | jq -r '.apk.url, .idsig.url' | sed 's|.*/||')
     while read -r key; do
