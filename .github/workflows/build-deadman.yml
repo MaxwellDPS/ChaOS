@@ -35,7 +35,10 @@ jobs:
           curl -fsSL -o /tmp/doctl.tgz "https://github.com/digitalocean/doctl/releases/download/v$v/doctl-$v-linux-amd64.tar.gz"
           echo "55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de  /tmp/doctl.tgz" | sha256sum -c --quiet
           sudo tar xzf /tmp/doctl.tgz -C /usr/local/bin doctl
-          list=$(doctl compute droplet list --tag-name chaos-build -o json)
+          list=$(doctl compute droplet list --tag-name chaos-build -o json) || {
+            echo "::error::DigitalOcean refused the droplet list: $(jq -r '[.errors[]?.detail] | join("; ")' <<<"$list" 2>/dev/null | cut -c1-200)"
+            exit 1
+          }
           rows=$(jq -r --argjson max "$MAX_HOURS" '(. // [])[]
             | ((now - (.created_at | fromdateiso8601)) / 60 | floor) as $min
             | "\(.id) \(.name) \($min) \(if $min >= $max * 60 then "delete" else "keep" end)"' <<<"$list")
