@@ -75,6 +75,9 @@ with an older version needs one `app push` or OS update first. It refuses a debu
 older than the live one, and new permissions: a new *privileged* permission needs the allowlist in the
 OS image, so that still takes an OS build. `--dry-run` signs and prints the update files only.
 
+`https://$HOST_DOMAIN/update.html` installs the published version over USB from Chrome or Edge (WebUSB
+ADB), so a phone needs no command line for that first update. Nothing is wiped.
+
 ### Shannon modem diagnostics (`SHANNON_DIAG=1`)
 
 For signals-analysis apps like Flock-You that read the Samsung Shannon modem's diagnostic stream

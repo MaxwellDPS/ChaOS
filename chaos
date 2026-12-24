@@ -479,7 +479,10 @@ cmd_app_publish() {
   done
   hsh "install -d -m 755 /srv/chaos/www/apps /srv/chaos/www/apps/$pkg"
   hrsync -a --chmod=F644 "${feeds[@]}" "root@$HOST_IP:/srv/chaos/www/apps/$pkg/" || die "could not publish the update files"
-  hsh "chown -R root:root /srv/chaos/www/apps"
+  # The page that installs the same files over USB (https://$HOST_DOMAIN/update.html).
+  hrsync -a --chmod=D755,F644 flasher/index.html flasher/update.html flasher/update.mjs flasher/vendor \
+    "root@$HOST_IP:/srv/chaos/www/" || die "could not publish the USB update page"
+  hsh "chown -R root:root /srv/chaos/www/apps /srv/chaos/www/vendor /srv/chaos/www/{index.html,update.html,update.mjs}"
   local keep key
   for dev in $devices; do
     curl -sf "https://$HOST_DOMAIN/apps/$pkg/$dev.json" | cmp -s - "$tmp/$dev/$dev.json" \
@@ -1117,7 +1120,7 @@ host_sync() {
   python3 flasher/serve.py --check-only --flat ${base:+--base-url "$base"} || die "flasher check failed; not publishing"
   local stage files=() dev rel b
   stage=$(mktemp -d); trap 'rm -rf "${stage:-}"; trap - RETURN' RETURN
-  cp -R flasher/index.html flasher/app.mjs flasher/vendor flasher/releases.json "$stage/"
+  cp -R flasher/index.html flasher/app.mjs flasher/update.html flasher/update.mjs flasher/vendor flasher/releases.json "$stage/"
   local factory=() factory_remote=() ota=() ota_local=() ota_base=
   [[ -n $base ]] && ota_base="https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/ota/"
   for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
