@@ -1,0 +1,49 @@
+# Backup for ./chaos build: deletes any droplet tagged chaos-build that is older than MAX_HOURS,
+# for when the machine that started it is off and cannot. Uses the token in the release
+# environment, so no token has to be copied to the droplet (DO_SELF_DESTRUCT_TOKEN).
+# GitHub often starts scheduled runs late, by up to a few hours.
+# The update server (tag chaos-host) and the build cache volumes are not touched.
+name: Build deadman
+
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-deadman
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'MaxwellDPS/ChaOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    env:
+      MAX_HOURS: 14   # as in config.env
+      DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+    steps:
+      - name: Delete build droplets that are too old
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=2.17.0
+          curl -fsSL -o /tmp/doctl.tgz "https://github.com/digitalocean/doctl/releases/download/v$v/doctl-$v-linux-amd64.tar.gz"
+          echo "55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de  /tmp/doctl.tgz" | sha256sum -c --quiet
+          sudo tar xzf /tmp/doctl.tgz -C /usr/local/bin doctl
+          list=$(doctl compute droplet list --tag-name chaos-build -o json)
+          rows=$(jq -r --argjson max "$MAX_HOURS" '(. // [])[]
+            | ((now - (.created_at | fromdateiso8601)) / 60 | floor) as $min
+            | "\(.id) \(.name) \($min) \(if $min >= $max * 60 then "delete" else "keep" end)"' <<<"$list")
+          [[ -n $rows ]] || { echo "No build droplets."; exit 0; }
+          failed=0
+          while read -r id name min what; do
+            echo "$name: $((min / 60))h$((min % 60))m old, limit ${MAX_HOURS}h: $what"
+            [[ $what == delete ]] || continue
+            doctl compute droplet delete -f "$id" || failed=1
+          done <<<"$rows"
+          exit "$failed"

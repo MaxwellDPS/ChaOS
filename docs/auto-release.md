@@ -60,6 +60,14 @@ To only pause it: Actions, Auto release, the three-dot menu, Disable workflow.
 GitHub pauses scheduled workflows in a public repository after 60 days without a commit. It
 sends an email before that happens, and you re-enable the workflow with one click.
 
+## Backup for builds started by hand
+
+A `./chaos build` on your own machine deletes its droplets when it ends, which it can't do if that
+machine is switched off. `.github/workflows/build-deadman.yml` looks every 30 minutes (GitHub often
+runs late, by up to a few hours) and deletes any droplet tagged `chaos-build` older than 14 hours.
+Keep its `MAX_HOURS` the same as in `config.env`. For a timer on the droplet itself, set
+`DO_SELF_DESTRUCT_TOKEN` too.
+
 ## App updates
 
 `.github/workflows/app-release.yml` publishes each new Flock-You release over the air, without an
