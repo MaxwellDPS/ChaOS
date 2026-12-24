@@ -390,6 +390,13 @@ cmd_app_push() {
 # Publish a new version of a self-updating OEM app (Flock-You) for phones already in use: sign it
 # with each device's platform key, upload APK + .idsig to the bucket's public apps/ prefix, then
 # point https://$HOST_DOMAIN/apps/<package>/<device>.json at it. The app does the rest.
+# published <update file> <apk|idsig>: is that file publicly readable at its full size?
+published() {
+  local size
+  size=$(curl -sfI "$(jq -r ".$2.url" "$1")" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}') || true
+  [[ $size == "$(jq -r ".$2.size" "$1")" ]]
+}
+
 cmd_app_publish() {
   local name="" apk="" devices="" dry=0 allow_perms=0
   shift
@@ -464,23 +471,25 @@ cmd_app_publish() {
   [[ -n ${HOST_IP:-} ]] || die "no host yet: ./chaos host up"
   hsh true || die "no SSH to the host (from a new network: ./chaos host allow-me)"
   wasabi_public_read
-  local feeds=() u size
+  local feeds=() u
   for dev in $devices; do   # files first, so a live update file never names a missing object
     prefix=apps/$pkg/$dev; obj=$(jq -r '.apk.url | split("/") | last' "$tmp/$dev/$dev.json")
-    info "$dev: uploading $obj ($(( $(fsize "$tmp/$dev/signed.apk") / 1000000 )) MB)"
-    wasabi s3 cp --only-show-errors --content-type application/vnd.android.package-archive \
-      "$tmp/$dev/signed.apk" "s3://$WASABI_BUCKET/$prefix/$obj" || die "upload failed"
-    wasabi s3 cp --only-show-errors "$tmp/$dev/signed.apk.idsig" "s3://$WASABI_BUCKET/$prefix/$obj.idsig" || die "upload failed"
     for u in apk idsig; do
-      size=$(curl -sfI "$(jq -r ".$u.url" "$tmp/$dev/$dev.json")" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}')
-      [[ $size == "$(jq -r ".$u.size" "$tmp/$dev/$dev.json")" ]] || die "$dev: the uploaded $u is not publicly readable"
+      # The name holds the file's hash: an object already there with the right size is this file.
+      if ! published "$tmp/$dev/$dev.json" $u; then
+        local suffix=""; [[ $u == apk ]] || suffix=.idsig
+        info "$dev: uploading $obj$suffix ($(( $(fsize "$tmp/$dev/signed.apk$suffix") / 1000000 )) MB)"
+        wasabi s3 cp --only-show-errors --content-type application/vnd.android.package-archive \
+          "$tmp/$dev/signed.apk$suffix" "s3://$WASABI_BUCKET/$prefix/$obj$suffix" || die "upload failed"
+        published "$tmp/$dev/$dev.json" $u || die "$dev: the uploaded $u is not publicly readable"
+      fi
     done
     feeds+=("$tmp/$dev/$dev.json")
   done
   hsh "install -d -m 755 /srv/chaos/www/apps /srv/chaos/www/apps/$pkg"
-  hrsync -a --chmod=F644 "${feeds[@]}" "root@$HOST_IP:/srv/chaos/www/apps/$pkg/" || die "could not publish the update files"
+  hrsync -a --chmod=u=rwX,go=rX "${feeds[@]}" "root@$HOST_IP:/srv/chaos/www/apps/$pkg/" || die "could not publish the update files"
   # The page that installs the same files over USB (https://$HOST_DOMAIN/update.html).
-  hrsync -a --chmod=D755,F644 flasher/index.html flasher/update.html flasher/update.mjs flasher/vendor \
+  hrsync -a --chmod=u=rwX,go=rX flasher/index.html flasher/update.html flasher/update.mjs flasher/vendor \
     "root@$HOST_IP:/srv/chaos/www/" || die "could not publish the USB update page"
   hsh "chown -R root:root /srv/chaos/www/apps /srv/chaos/www/vendor /srv/chaos/www/{index.html,update.html,update.mjs}"
   local keep key
@@ -488,7 +497,7 @@ cmd_app_publish() {
     curl -sf "https://$HOST_DOMAIN/apps/$pkg/$dev.json" | cmp -s - "$tmp/$dev/$dev.json" \
       || die "$dev: https://$HOST_DOMAIN/apps/$pkg/$dev.json does not serve the new version"
     # Keep the version before this one: a phone may be downloading it right now.
-    keep=$(cat "$tmp/$dev/$dev.json" "$tmp/$dev.old" 2>/dev/null | jq -r '.apk.url, .idsig.url' | sed 's|.*/||')
+    keep=$({ cat "$tmp/$dev/$dev.json"; cat "$tmp/$dev.old" 2>/dev/null || true; } | jq -r '.apk.url, .idsig.url' | sed 's|.*/||')
     while read -r key; do
       [[ -n $key && $key != None ]] || continue
       grep -qxF "${key##*/}" <<<"$keep" || { info "removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
