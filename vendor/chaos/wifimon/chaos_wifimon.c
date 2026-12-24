@@ -511,47 +511,80 @@ static int framework_release(void) {
     return 0;
 }
 
-static void framework_restore_ex(bool force_wifi_on) {
-    char v[PROPERTY_VALUE_MAX];
-    property_get(RESTORE_PROP, v, "");
-    if (!v[0] && !force_wifi_on) return;
-    int w = 0, s = 0;
-    if (!v[0]) strlcpy(v, "w1s0", sizeof(v));
-    if (sscanf(v, "w%ds%d", &w, &s) == 2) {
-        /* The user switched Wi-Fi on while we held the chip: that wins over the saved state. */
-        if (force_wifi_on) {
-            /* Its bring-up ran into our monitor bsscfg and failed: restart it now rather than
-             * waiting out the 15 s check below. */
-            w = 1;
-            wifi_cmd("set-wifi-enabled", "disabled");
-            sleep(2);
-        }
-        LOGI("restoring framework state %s", v);
-        if (s) wifi_cmd("set-scan-always-available", "enabled");
-        if (w) wifi_cmd("set-wifi-enabled", "enabled");
-        if (w || s) {
-            /* The framework thinks Wi-Fi is on once the HAL answers, even when wlan0 never came
-             * back up; scans then fail until someone toggles Wi-Fi. Check, and toggle once. */
-            for (int attempt = 0; attempt < 2; attempt++) {
-                int up = 0;
-                for (int i = 0; i < 150 && !up; i++) {
-                    if (if_flags(STA_IF, -1, &up) < 0) up = 0;
-                    if (!up) usleep(100000);
-                }
-                if (up) { LOGI("Wi-Fi back: %s up", STA_IF); break; }
-                LOGW("%s still down 15 s after restoring Wi-Fi (attempt %d)%s", STA_IF, attempt + 1,
-                     attempt ? "; giving up" : "; toggling Wi-Fi");
-                if (attempt) break;
-                wifi_cmd("set-wifi-enabled", "disabled");
-                sleep(3);
-                wifi_cmd("set-wifi-enabled", "enabled");
-            }
-        }
-    }
-    property_set(RESTORE_PROP, "");
+/* The Wi-Fi service answers shell commands. At boot this daemon starts long before it does. */
+static bool framework_ready(void) {
+    char out[256];
+    char *argv[] = {(char *)"/system/bin/cmd", (char *)"wifi", (char *)"status", NULL};
+    return run_cmd(argv, out, sizeof(out)) == 0;
 }
 
-static void framework_restore(void) { framework_restore_ex(false); }
+static bool wait_sta_up(int ms) {
+    for (int64_t until = now_ms() + ms; now_ms() < until; usleep(100000)) {
+        int up = 0;
+        if (if_flags(STA_IF, -1, &up) == 0 && up) return true;
+    }
+    return false;
+}
+
+/* Puts the saved state back. The saved state is only forgotten once the framework has taken
+ * it: a failed command leaves it for the next try (main, or the next daemon start). */
+static bool framework_restore_ex(bool force_wifi_on) {
+    char v[PROPERTY_VALUE_MAX];
+    property_get(RESTORE_PROP, v, "");
+    if (!v[0] && !force_wifi_on) return true;
+    int w = 0, s = 0;
+    if (!v[0]) strlcpy(v, "w1s0", sizeof(v));
+    if (sscanf(v, "w%ds%d", &w, &s) != 2) {
+        LOGW("unreadable saved state \"%s\"; dropped", v);
+        property_set(RESTORE_PROP, "");
+        return true;
+    }
+    /* The user switched Wi-Fi on while we held the chip: that wins over the saved state. */
+    if (force_wifi_on) {
+        /* Its bring-up ran into our monitor bsscfg and failed: restart it now rather than
+         * waiting out the 15 s check below. */
+        w = 1;
+        snprintf(v, sizeof(v), "w1s%d", s);
+        property_set(RESTORE_PROP, v); /* survives a daemon death half way */
+        wifi_cmd("set-wifi-enabled", "disabled");
+        sleep(2);
+    }
+    LOGI("restoring framework state %s", v);
+    bool ok = true;
+    if (s && wifi_cmd("set-scan-always-available", "enabled") != 0) ok = false;
+    if (w && wifi_cmd("set-wifi-enabled", "enabled") != 0) ok = false;
+    if (!ok) { LOGW("framework did not take the saved state %s; keeping it", v); return false; }
+    /* The framework thinks Wi-Fi is on once the HAL answers, even when wlan0 never came back
+     * up; scans then fail until someone toggles Wi-Fi. Check, and toggle once. Only when Wi-Fi
+     * itself was on: with just scan-always, wlan0 may rightly stay down (location off, airplane
+     * mode), and the toggle would switch on Wi-Fi that the user had off. */
+    if (w) {
+        if (!wait_sta_up(15000)) {
+            LOGW("%s still down 15 s after restoring Wi-Fi; toggling Wi-Fi", STA_IF);
+            wifi_cmd("set-wifi-enabled", "disabled");
+            sleep(3);
+            wifi_cmd("set-wifi-enabled", "enabled");
+            if (!wait_sta_up(15000)) LOGW("%s still down; giving up", STA_IF);
+        }
+        int up = 0;
+        if (if_flags(STA_IF, -1, &up) == 0 && up) LOGI("Wi-Fi back: %s up", STA_IF);
+    }
+    property_set(RESTORE_PROP, "");
+    return true;
+}
+
+/* At start-up: a capture was cut short by a crash or a reboot. Waits for the Wi-Fi service
+ * (minutes on the first boot after an update) before giving the state back. */
+static void framework_restore_at_start(void) {
+    char v[PROPERTY_VALUE_MAX];
+    property_get(RESTORE_PROP, v, "");
+    if (!v[0]) return;
+    for (int i = 0; i < 300; i++) {
+        if (framework_ready() && framework_restore_ex(false)) return;
+        sleep(2);
+    }
+    LOGE("Wi-Fi service not reachable for 10 min; saved state %s kept for the next start", v);
+}
 
 /* ------------------------------------------------------------------ monitor control */
 
@@ -567,7 +600,8 @@ static struct {
     int opmode_saved; /* op_mode to put back, -1 when we have not changed it */
     bool all_bss;     /* we set DHD_FLAG_MONITOR_MODE in the runtime dhd op_mode */
     bool want_all_bss; /* the session wants it set; all_bss is only the current state */
-} mon = {M_NONE, "", 0, -1, 0, -1, false, false};
+    bool no_chan;     /* the driver's frame headers do not say the channel */
+} mon = {M_NONE, "", 0, -1, 0, -1, false, false, false};
 
 static int find_radiotap_if(char *out) {
     DIR *d = opendir("/sys/class/net");
@@ -653,6 +687,14 @@ static int art_tune(int freq) {
     return r;
 }
 
+/* Frames still queued were heard on the channel we are leaving. Where the driver's header has
+ * no channel they would be labelled with the new one, so they go; labelled ones are kept. */
+static void drop_queued_frames(void) {
+    uint8_t b;
+    if (mon.pkt < 0 || !mon.no_chan) return;
+    for (int k = 0; k < 4096 && recv(mon.pkt, &b, 1, MSG_DONTWAIT | MSG_TRUNC) > 0; k++) {}
+}
+
 static int tune(int freq) {
     int64_t t0 = now_ms();
     int r = -EINVAL;
@@ -674,6 +716,7 @@ static int tune(int freq) {
     }
     static int logged;
     if (r == 0) {
+        if (mon.cur_freq != freq) drop_queued_frames();
         mon.cur_freq = freq;
         if (logged < 5) { LOGI("tuned %d MHz in %lld ms", freq, (long long)(now_ms() - t0)); logged++; }
     } else {
@@ -962,7 +1005,7 @@ static size_t dot11_hdrlen(const uint8_t *f, size_t n) {
 
 static struct {
     int fd;
-    char in[1024];
+    char in[2400]; /* an ACTION line with the largest body: 2048 hex digits */
     size_t inlen;
     uint8_t *out;
     size_t out_head, out_len; /* ring buffer */
@@ -971,6 +1014,7 @@ static struct {
     int ch[MAX_CH];
     uint8_t bad[MAX_CH];      /* failed tunes per channel this session; 2 = skipped */
     int nch, chi, dwell;
+    bool tune_failed;         /* the one channel of a fixed session is not tuned yet */
     int tfd;
     uint64_t frames, dropped, badfcs;
     int64_t last_action;
@@ -1076,28 +1120,34 @@ static int parse_channels(const char *s, int *ch) {
 static void arm_timer(void) {
     struct itimerspec its;
     memset(&its, 0, sizeof(its));
-    if (cl.nch > 1) {
-        its.it_value.tv_sec = cl.dwell / 1000;
-        its.it_value.tv_nsec = (long)(cl.dwell % 1000) * 1000000L;
-        its.it_interval = its.it_value;
-    }
+    /* One channel never hops; the tick only retries a tune that failed (see serve_client). */
+    int ms = cl.nch > 1 ? cl.dwell : 5000;
+    its.it_value.tv_sec = ms / 1000;
+    its.it_value.tv_nsec = (long)(ms % 1000) * 1000000L;
+    its.it_interval = its.it_value;
     timerfd_settime(cl.tfd, 0, &its, NULL);
 }
+
+#define MAX_TUNE_FAILS 6 /* per tick */
+static void reset_bad(void) { memset(cl.bad, 0, sizeof(cl.bad)); }
 
 /* Next channel in the hop. A channel the radio refuses (regulatory: 12/13 in the US, DFS for
  * the ART tap) is dropped after its second failure, and the hop moves straight on rather than
  * idling out the dwell: on komodo ~20 of the app's 38 channels failed and wasted over half of
- * every cycle. If every channel fails, stay put and try again next tick. */
+ * every cycle. If every channel fails, all are tried again. */
 static void hop_next(void) {
+    int fails = 0, usable = 0;
     for (int k = 0; k < cl.nch; k++) {
         cl.chi = (cl.chi + 1) % cl.nch;
         if (cl.bad[cl.chi] >= 2) continue;
+        usable++;
         if (tune(cl.ch[cl.chi]) == 0) return;
         if (++cl.bad[cl.chi] >= 2) LOGW("dropping %d MHz from the hop: tune keeps failing", cl.ch[cl.chi]);
+        if (++fails >= MAX_TUNE_FAILS) return; /* go on next tick; the client may want us */
     }
+    /* Not one channel left: that is the interface, not the channels. Try them all again. */
+    if (!usable) reset_bad();
 }
-
-static void reset_bad(void) { memset(cl.bad, 0, sizeof(cl.bad)); }
 
 static void stop_streaming_ex(bool wifi_on) {
     if (!cl.streaming) return;
@@ -1110,10 +1160,9 @@ static void stop_streaming_ex(bool wifi_on) {
     timerfd_settime(cl.tfd, 0, &z, NULL);
     monitor_teardown();
     if (wifi_on) LOGI("client: user turned Wi-Fi on; handing the chip back");
-    framework_restore_ex(wifi_on);
+    /* A busy framework may refuse once; do not leave the user without Wi-Fi until next time */
+    for (int i = 0; i < 3 && !framework_restore_ex(wifi_on); i++) sleep(2);
 }
-
-static void stop_streaming(void) { stop_streaming_ex(false); }
 
 static void handle_frame(void) {
     uint8_t b[8192];
@@ -1130,6 +1179,7 @@ static void handle_frame(void) {
         size_t cap = dot11_hdrlen(f, flen);
         uint8_t rt[16] = {0};
         uint32_t present = (1u << 1) | (1u << 3) | (ri.has_sig ? (1u << 5) : 0);
+        mon.no_chan = !(ri.has_chan && ri.freq);
         uint16_t freq = ri.has_chan && ri.freq ? ri.freq : (uint16_t)mon.cur_freq;
         uint16_t chf = ri.has_chan && ri.chflags ? ri.chflags : (uint16_t)(freq < 3000 ? 0x0080 : 0x0100);
         size_t rlen = ri.has_sig ? 16 : 14;
@@ -1255,9 +1305,31 @@ static void do_action(const char *line) {
 /* ------------------------------------------------------------------ commands */
 
 static int hello_done;
-/* Set once every method failed: the chip will not change its mind before the next boot, and
- * each attempt costs the phone its Wi-Fi for ~20 s, so later STARTs are refused at once. */
-static char unsupported_why[64];
+/* Every method failed. One failure can be a passing fault (firmware load, the framework still
+ * holding wlan0), so it is answered "internal" and may be tried again; after MAX_START_FAILS in
+ * a row the chip will not change its mind before the next boot, and each attempt costs the
+ * phone its Wi-Fi for ~20 s, so later STARTs are refused at once. */
+#define MAX_START_FAILS 2
+static int start_fails;
+static const char UNSUPPORTED_WHY[] = "monitor mode not available on this chip or firmware";
+
+/* The client sends "STOP wifi=on" and closes at once. When we were busy (a tune takes ~120 ms,
+ * START many seconds) the hang-up is seen together with the line, so look for the line in what
+ * is still unread before treating the hang-up as a plain stop. Consumes the input; only for a
+ * session that is ending. */
+static bool client_wants_wifi(void) {
+    for (;;) {
+        ssize_t n = recv(cl.fd, cl.in + cl.inlen, sizeof(cl.in) - 1 - cl.inlen, MSG_DONTWAIT);
+        if (n <= 0) break;
+        cl.inlen += (size_t)n;
+        if (cl.inlen == sizeof(cl.in) - 1) break;
+    }
+    cl.in[cl.inlen] = 0;
+    /* Lines end in a newline, or in the NUL handle_line's caller put there */
+    for (size_t i = 0; i < cl.inlen; i += strcspn(cl.in + i, "\n") + 1)
+        if (!strncmp(cl.in + i, "STOP wifi=on", 12)) return true;
+    return false;
+}
 
 static void handle_line(char *line) {
     size_t l = strlen(line);
@@ -1280,7 +1352,12 @@ static void handle_line(char *line) {
         }
         if (!strncmp(line, "LOCK ", 5) && kv(line, "freq", v, sizeof(v))) {
             int f = atoi(v), band;
-            if (freq_to_chan(f, &band) >= 0) { cl.ch[0] = f; cl.nch = 1; arm_timer(); tune(f); }
+            if (freq_to_chan(f, &band) >= 0 && band != 6) {
+                cl.ch[0] = f; cl.nch = 1; cl.chi = 0;
+                reset_bad();
+                arm_timer();
+                cl.tune_failed = tune(f) < 0;
+            }
             return;
         }
         if (!strncmp(line, "HOP ", 4)) {
@@ -1288,7 +1365,7 @@ static void handle_line(char *line) {
             if (n > 0) { memcpy(cl.ch, ch, sizeof(int) * (size_t)n); cl.nch = n; cl.chi = 0; reset_bad(); }
             if (kv(line, "dwell_ms", v, sizeof(v))) { int d = atoi(v); if (d >= 50 && d <= 5000) cl.dwell = d; }
             arm_timer();
-            tune(cl.ch[0]);
+            cl.tune_failed = tune(cl.ch[0]) < 0;
             return;
         }
         return; /* fire-and-forget: unknown lines ignored */
@@ -1299,18 +1376,22 @@ static void handle_line(char *line) {
         int dwell = kv(line, "dwell_ms", v, sizeof(v)) ? atoi(v) : 250;
         int snap = kv(line, "snaplen", v, sizeof(v)) ? atoi(v) : 256;
         if (dwell < 50 || dwell > 5000 || snap < 128 || snap > 4096) { reply("ERR badarg dwell_ms/snaplen"); return; }
-        if (unsupported_why[0]) { reply("ERR unsupported %s", unsupported_why); return; }
-        if (framework_release() < 0) { framework_restore(); reply("ERR internal could not turn the Wi-Fi framework off"); return; }
+        if (start_fails >= MAX_START_FAILS) { reply("ERR unsupported %s", UNSUPPORTED_WHY); return; }
+        if (framework_release() < 0) { framework_restore_ex(client_wants_wifi()); reply("ERR internal could not turn the Wi-Fi framework off"); return; }
         if (monitor_enable(ch[0]) < 0) {
-            framework_restore();
-            strlcpy(unsupported_why, "monitor mode not available on this chip or firmware", sizeof(unsupported_why));
-            LOGW("monitor mode unavailable; refusing further STARTs until reboot");
-            reply("ERR unsupported %s", unsupported_why);
+            start_fails++;
+            LOGW("monitor mode did not start (%d of %d)%s", start_fails, MAX_START_FAILS,
+                 start_fails >= MAX_START_FAILS ? "; refusing further STARTs until reboot" : "");
+            framework_restore_ex(client_wants_wifi());
+            if (start_fails >= MAX_START_FAILS) reply("ERR unsupported %s", UNSUPPORTED_WHY);
+            else reply("ERR internal monitor mode did not start");
             return;
         }
+        start_fails = 0;
         memcpy(cl.ch, ch, sizeof(int) * (size_t)n);
         cl.nch = n; cl.chi = 0; cl.dwell = dwell; cl.snaplen = snap;
         reset_bad();
+        cl.tune_failed = mon.cur_freq != ch[0];
         cl.frames = cl.dropped = cl.badfcs = 0;
         cl.streaming = true;
         cl.started = time(NULL);
@@ -1355,7 +1436,11 @@ static void serve_client(int lfd, int fd) {
         }
         if (p[2].revents & POLLIN) {
             uint64_t x;
-            if (read(cl.tfd, &x, sizeof(x)) > 0 && cl.streaming && cl.nch > 1) hop_next();
+            if (read(cl.tfd, &x, sizeof(x)) > 0 && cl.streaming) {
+                if (p[3].revents & POLLIN) handle_frame(); /* heard on the channel we leave now */
+                if (cl.nch > 1) hop_next();
+                else if (cl.tune_failed) cl.tune_failed = tune(cl.ch[0]) < 0;
+            }
         }
         if (p[3].revents & POLLIN) handle_frame();
         else if (p[3].revents & (POLLERR | POLLHUP)) clear_sock_error();
@@ -1379,7 +1464,7 @@ static void serve_client(int lfd, int fd) {
         }
         if (out_flush() < 0) break;
     }
-    stop_streaming();
+    if (cl.streaming) stop_streaming_ex(client_wants_wifi());
     close(fd);
     close(cl.tfd);
     free(cl.out);
@@ -1408,11 +1493,12 @@ int main(void) {
         int r = opmode_write(0);
         LOGW("op_mode was left in monitor mode; reset to 0: %s", r < 0 ? strerror(-r) : "ok");
     }
-    framework_restore();
-    note_recover();
     int lfd = android_get_control_socket(SOCK_NAME);
     if (lfd < 0) { LOGE("no control socket %s", SOCK_NAME); return 1; }
     if (listen(lfd, 2) < 0) { LOGE("listen: %s", strerror(errno)); return 1; }
+    /* Listening already, so a client waits instead of being refused */
+    note_recover();
+    framework_restore_at_start();
     LOGI("ready on /dev/socket/%s", SOCK_NAME);
     for (;;) {
         int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
