@@ -71,7 +71,9 @@ APKs are gitignored (they're too large for GitHub) and `app.json` is tracked.
 `app publish` signs the APK with each device's platform key, uploads it to the bucket's public
 `apps/` prefix and points `https://$HOST_DOMAIN/apps/<package>/<device>.json` at it. The app must
 have a self-updater that reads that file (Flock-You 0.1.58 and later, Settings > App updates), so a phone
-with an older version needs one `app push` or OS update first. It refuses a debuggable APK, a version
+with an older version needs one `app push` or OS update first. The OS image must also allow it: GrapheneOS
+blocks system-app updates from anything but its own store and adb, so `remote/app_self_update.sh` adds an
+exception for Flock-You updating itself. On images built before that, use `app push` or the USB page. It refuses a debuggable APK, a version
 older than the live one, and new permissions: a new *privileged* permission needs the allowlist in the
 OS image, so that still takes an OS build. `--dry-run` signs and prints the update files only.
 
