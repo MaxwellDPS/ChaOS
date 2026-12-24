@@ -252,6 +252,42 @@ fetch() {
   fi
 }
 
+# ---------------------------------------------------------------- app signing
+# Sets BUILD_TOOLS (apksigner, zipalign) and makes sure apksigner finds a JDK.
+need_apk_tools() {
+  BUILD_TOOLS=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+  [[ -x $BUILD_TOOLS/apksigner && -x $BUILD_TOOLS/zipalign ]] || die "need Android build-tools (apksigner, zipalign); set ANDROID_HOME"
+  # apksigner is a Java tool; macOS's /usr/bin/java stub fails without a JDK installed.
+  if ! java -version >/dev/null 2>&1; then
+    local jdk
+    for jdk in "${JAVA_HOME:-}" /opt/homebrew/opt/openjdk@21 /opt/homebrew/opt/openjdk /usr/local/opt/openjdk; do
+      [[ -n $jdk && -x $jdk/bin/java ]] && { export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH; break; }
+    done
+    java -version >/dev/null 2>&1 || die "apksigner needs Java: brew install openjdk@21"
+  fi
+}
+unlock_keys() { # unlock_keys DIR  (decrypts every device's signing keys into a new private DIR)
+  [[ -f $KEYS_ENC ]] || die "no $KEYS_ENC: platform key unavailable"
+  get_passphrase
+  mkdir -m 700 "$1"
+  ( umask 077
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE -in "$KEYS_ENC" \
+      | tar xzf - -C "$1" ) || die "could not decrypt the signing keys"
+}
+platform_sign() { # platform_sign KEYS_DIR DEVICE IN.apk OUT.apk  (also writes OUT.apk.idsig)
+  local kd=$1/$2 aligned=$4.aligned
+  [[ -f $kd/platform.pk8 && -f $kd/platform.x509.pem ]] || die "no platform key for $2 in $KEYS_ENC"
+  "$BUILD_TOOLS/zipalign" -f -p 4 "$3" "$aligned" || die "zipalign failed"
+  # v4 signing writes OUT.apk.idsig, which carries the APK's fs-verity root hash signed with
+  # the same key. GrapheneOS refuses out-of-band updates to system apps without fs-verity
+  # ("fs-verity not set up for system package update"); installing the .idsig with the APK
+  # lets the package manager set it up.
+  "$BUILD_TOOLS/apksigner" sign --key "$kd/platform.pk8" --cert "$kd/platform.x509.pem" \
+      --v4-signing-enabled true --out "$4" "$aligned" || die "apksigner failed"
+  rm -f "$aligned"
+  "$BUILD_TOOLS/apksigner" verify "$4" || die "signature check failed"
+}
+
 # ---------------------------------------------------------------- app push (no OS build)
 # Update one OEM app on a connected ChaOS phone over adb, signed with that device's
 # platform key from secrets/keys.tar.gz.enc. Android installs it as an update to the
@@ -305,40 +341,17 @@ cmd_app_push() {
   python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(1 if d["debuggable"] or d["testOnly"] else 0)' "$info" \
     || die "refusing a debuggable/testOnly APK for a privileged app; use a release build"
 
-  local bt; bt=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -1)
-  [[ -x $bt/apksigner && -x $bt/zipalign ]] || die "need Android build-tools (apksigner, zipalign); set ANDROID_HOME"
-  # apksigner is a Java tool; macOS's /usr/bin/java stub fails without a JDK installed.
-  if ! java -version >/dev/null 2>&1; then
-    local jdk
-    for jdk in "${JAVA_HOME:-}" /opt/homebrew/opt/openjdk@21 /opt/homebrew/opt/openjdk /usr/local/opt/openjdk; do
-      [[ -n $jdk && -x $jdk/bin/java ]] && { export JAVA_HOME=$jdk PATH=$jdk/bin:$PATH; break; }
-    done
-    java -version >/dev/null 2>&1 || die "apksigner needs Java: brew install openjdk@21"
-  fi
+  need_apk_tools
 
   local tmp; tmp=$(mktemp -d "${TMPDIR:-/tmp}/chaos-push.XXXXXX"); chmod 700 "$tmp"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" RETURN
   cp "$apk" "$tmp/in.apk"
   if [[ $cert == platform ]]; then
-    [[ -f $KEYS_ENC ]] || die "no $KEYS_ENC: platform key unavailable"
-    get_passphrase
-    mkdir -m 700 "$tmp/keys"
-    ( umask 077
-      openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:CHAOS_KEYS_PASSPHRASE -in "$KEYS_ENC" \
-        | tar xzf - -C "$tmp/keys" ) || die "could not decrypt the signing keys"
-    local kd=$tmp/keys/$dev; [[ -d $kd ]] || kd=$tmp/keys/./$dev
-    [[ -f $kd/platform.pk8 && -f $kd/platform.x509.pem ]] || die "no platform key for $dev in $KEYS_ENC"
+    unlock_keys "$tmp/keys"
     info "signing $name with $dev's platform key"
-    "$bt/zipalign" -f -p 4 "$tmp/in.apk" "$tmp/aligned.apk" || die "zipalign failed"
-    # v4 signing writes signed.apk.idsig, which carries the APK's fs-verity root hash signed with
-    # the same key. GrapheneOS refuses out-of-band updates to system apps without fs-verity
-    # ("fs-verity not set up for system package update"); installing the .idsig with the APK
-    # lets the package manager set it up.
-    "$bt/apksigner" sign --key "$kd/platform.pk8" --cert "$kd/platform.x509.pem" \
-        --v4-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk" || die "apksigner failed"
+    platform_sign "$tmp/keys" "$dev" "$tmp/in.apk" "$tmp/signed.apk"
     rm -rf "$tmp/keys"
-    "$bt/apksigner" verify "$tmp/signed.apk" || die "signature check failed"
   else
     info "$name is presigned: installing it with its own signature"
     cp "$tmp/in.apk" "$tmp/signed.apk"
@@ -371,6 +384,127 @@ cmd_app_push() {
   fi
   echo "note: this update in /data overrides the copy in the OS image until a newer versionCode ships"
   echo "      in an OS update, or you run ./chaos app revert $name --wipe (drops its data)."
+}
+
+# ---------------------------------------------------------------- app publish (no OS build)
+# Publish a new version of a self-updating OEM app (Flock-You) for phones already in use: sign it
+# with each device's platform key, upload APK + .idsig to the bucket's public apps/ prefix, then
+# point https://$HOST_DOMAIN/apps/<package>/<device>.json at it. The app does the rest.
+# published <update file> <apk|idsig>: is that file publicly readable at its full size?
+published() {
+  local size
+  size=$(curl -sfI "$(jq -r ".$2.url" "$1")" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}') || true
+  [[ $size == "$(jq -r ".$2.size" "$1")" ]]
+}
+
+cmd_app_publish() {
+  local name="" apk="" devices="" dry=0 allow_perms=0
+  shift
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --apk) apk=$2; shift 2 ;;
+      --devices) devices=$2; shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      --allow-new-permissions) allow_perms=1; shift ;;
+      -*) die "unknown option $1" ;;
+      *) name=$1; shift ;;
+    esac
+  done
+  [[ -n $name && -n $devices ]] \
+    || die "usage: ./chaos app publish <Name> --devices \"komodo shiba\" [--apk file.apk] [--dry-run] [--allow-new-permissions]"
+  local conf=vendor/chaos/apps/$name/app.json dev
+  [[ -f $conf ]] || die "no OEM app '$name' (see ./chaos app list)"
+  [[ $(jq -r .cert "$conf") == platform ]] || die "$name is not platform-signed: publish it through its own store"
+  for dev in $devices; do [[ $dev =~ ^[a-z0-9]+$ ]] || die "bad device name '$dev'"; done
+  [[ -n $apk ]] || apk=vendor/chaos/apps/$name/$(jq -r .apk "$conf")
+  [[ -f $apk ]] || die "no APK: $apk"
+  host_load
+  [[ -n $HOST_DOMAIN && -n ${WASABI_BUCKET:-} && -n ${WASABI_REGION:-} ]] || die "need HOST_DOMAIN and WASABI_* in config.env"
+  need_apk_tools
+
+  PUBLISH_TMP=$(mktemp -d "${TMPDIR:-/tmp}/chaos-publish.XXXXXX"); chmod 700 "$PUBLISH_TMP"
+  trap 'rm -rf "$PUBLISH_TMP"' EXIT   # EXIT, not RETURN: die must not leave the keys behind
+  local tmp=$PUBLISH_TMP info=$PUBLISH_TMP/info.json perms pkg code abis
+  python3 -I branding/apkinfo.py "$apk" > "$info" || die "can't read $apk"
+  perms=$(python3 -I branding/app_feed.py check "$info" "$conf") || die "not publishing $apk"
+  if [[ -n $perms ]]; then
+    echo "!! not in the OS image's allowlist ($conf):"; sed 's/^/!!   /' <<<"$perms"
+    ((allow_perms)) || die "a new privileged permission is not granted without an OS build. If none of these is privileged, pass --allow-new-permissions"
+  fi
+  pkg=$(jq -r .package "$info"); code=$(jq -r .versionCode "$info")
+  info "$name $(jq -r .versionName "$info") (versionCode $code)"
+
+  local live old
+  for dev in $devices; do
+    live=$(curl -sS -o "$tmp/$dev.old" -w '%{http_code}' "https://$HOST_DOMAIN/apps/$pkg/$dev.json") || die "can't reach $HOST_DOMAIN"
+    case $live in
+      200) old=$(jq -er .versionCode "$tmp/$dev.old") || die "$dev: the live update file is not readable"
+           (( code >= old )) || die "$dev already has versionCode $old, newer than $code" ;;
+      404) rm -f "$tmp/$dev.old" ;;
+      *) die "$dev: HTTP $live from the live update file" ;;
+    esac
+  done
+
+  cp "$apk" "$tmp/in.apk"
+  abis=$(jq -r '.abis[] | select(. != "arm64-v8a") | "lib/\(.)/*"' "$info")
+  if [[ -n $abis ]]; then   # every ChaOS device is arm64
+    local globs=(); while read -r a; do globs+=("$a"); done <<<"$abis"
+    zip -q -d "$tmp/in.apk" "${globs[@]}" || die "could not drop the other ABIs' libraries"
+    info "dropped non-arm64 libraries: $(( ($(fsize "$apk") - $(fsize "$tmp/in.apk")) / 1000000 )) MB smaller"
+  fi
+  unlock_keys "$tmp/keys"
+  local prefix obj base
+  for dev in $devices; do
+    info "signing for $dev"
+    mkdir "$tmp/$dev"
+    platform_sign "$tmp/keys" "$dev" "$tmp/in.apk" "$tmp/$dev/signed.apk"
+    base="https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/apps/$pkg/$dev/"
+    python3 -I branding/app_feed.py feed "$info" "$dev" "$base" "$tmp/$dev/signed.apk" "$tmp/$dev/signed.apk.idsig" \
+      > "$tmp/$dev/$dev.json" || die "could not write the update file"
+  done
+  rm -rf "$tmp/keys"
+  if ((dry)); then
+    for dev in $devices; do cat "$tmp/$dev/$dev.json"; done
+    info "dry run: nothing uploaded"; return
+  fi
+
+  [[ -n ${HOST_IP:-} ]] || die "no host yet: ./chaos host up"
+  hsh true || die "no SSH to the host (from a new network: ./chaos host allow-me)"
+  wasabi_public_read
+  local feeds=() u
+  for dev in $devices; do   # files first, so a live update file never names a missing object
+    prefix=apps/$pkg/$dev; obj=$(jq -r '.apk.url | split("/") | last' "$tmp/$dev/$dev.json")
+    for u in apk idsig; do
+      # The name holds the file's hash: an object already there with the right size is this file.
+      if ! published "$tmp/$dev/$dev.json" $u; then
+        local suffix=""; [[ $u == apk ]] || suffix=.idsig
+        info "$dev: uploading $obj$suffix ($(( $(fsize "$tmp/$dev/signed.apk$suffix") / 1000000 )) MB)"
+        wasabi s3 cp --only-show-errors --content-type application/vnd.android.package-archive \
+          "$tmp/$dev/signed.apk$suffix" "s3://$WASABI_BUCKET/$prefix/$obj$suffix" || die "upload failed"
+        published "$tmp/$dev/$dev.json" $u || die "$dev: the uploaded $u is not publicly readable"
+      fi
+    done
+    feeds+=("$tmp/$dev/$dev.json")
+  done
+  hsh "install -d -m 755 /srv/chaos/www/apps /srv/chaos/www/apps/$pkg"
+  hrsync -a --chmod=u=rwX,go=rX "${feeds[@]}" "root@$HOST_IP:/srv/chaos/www/apps/$pkg/" || die "could not publish the update files"
+  # The page that installs the same files over USB (https://$HOST_DOMAIN/update.html).
+  hrsync -a --chmod=u=rwX,go=rX flasher/index.html flasher/update.html flasher/update.mjs flasher/vendor \
+    "root@$HOST_IP:/srv/chaos/www/" || die "could not publish the USB update page"
+  hsh "chown -R root:root /srv/chaos/www/apps /srv/chaos/www/vendor /srv/chaos/www/{index.html,update.html,update.mjs}"
+  local keep key
+  for dev in $devices; do
+    curl -sf "https://$HOST_DOMAIN/apps/$pkg/$dev.json" | cmp -s - "$tmp/$dev/$dev.json" \
+      || die "$dev: https://$HOST_DOMAIN/apps/$pkg/$dev.json does not serve the new version"
+    # Keep the version before this one: a phone may be downloading it right now.
+    keep=$({ cat "$tmp/$dev/$dev.json"; cat "$tmp/$dev.old" 2>/dev/null || true; } | jq -r '.apk.url, .idsig.url' | sed 's|.*/||')
+    while read -r key; do
+      [[ -n $key && $key != None ]] || continue
+      grep -qxF "${key##*/}" <<<"$keep" || { info "removing old $key"; wasabi s3 rm --only-show-errors "s3://$WASABI_BUCKET/$key"; }
+    done < <(wasabi s3api list-objects-v2 --bucket "$WASABI_BUCKET" --prefix "apps/$pkg/$dev/" \
+               --query 'Contents[].[Key]' --output text 2>/dev/null || true)
+    info "published for $dev: https://$HOST_DOMAIN/apps/$pkg/$dev.json"
+  done
 }
 
 # ---------------------------------------------------------------- build
@@ -965,18 +1099,20 @@ wasabi() {
   AWS_ACCESS_KEY_ID=$WASABI_ACCESS_KEY AWS_SECRET_ACCESS_KEY=$WASABI_SECRET_KEY \
     AWS_DEFAULT_REGION=$WASABI_REGION aws --endpoint-url "https://s3.$WASABI_REGION.wasabisys.com" "$@"
 }
-# Bucket policy: anyone may GET factory/* (web flasher) and ota/* (phones' Updater, via the
-# host's redirect). Everything else (ci/, the old builds/) stays private.
+# Bucket policy: anyone may GET factory/* (web flasher), ota/* (phones' Updater, via the
+# host's redirect) and apps/* (OEM app updates, ./chaos app publish). Everything else (ci/, the old builds/) stays private.
 wasabi_public_read() {
   local want
   want=$(jq -cn --arg b "$WASABI_BUCKET" '{Version: "2012-10-17", Statement: [
     {Sid: "PublicReadFactoryImages", Effect: "Allow", Principal: {AWS: "*"}, Action: "s3:GetObject",
      Resource: "arn:aws:s3:::\($b)/factory/*"},
     {Sid: "PublicReadOtaUpdates", Effect: "Allow", Principal: {AWS: "*"}, Action: "s3:GetObject",
-     Resource: "arn:aws:s3:::\($b)/ota/*"}]}')
+     Resource: "arn:aws:s3:::\($b)/ota/*"},
+    {Sid: "PublicReadAppUpdates", Effect: "Allow", Principal: {AWS: "*"}, Action: "s3:GetObject",
+     Resource: "arn:aws:s3:::\($b)/apps/*"}]}')
   if [[ $(wasabi s3api get-bucket-policy --bucket "$WASABI_BUCKET" --query Policy --output text 2>/dev/null \
           | jq -cS . 2>/dev/null) != "$(jq -cS . <<<"$want")" ]]; then
-    info "wasabi: bucket policy: public read on factory/* and ota/*"
+    info "wasabi: bucket policy: public read on factory/*, ota/* and apps/*"
     wasabi s3api put-bucket-policy --bucket "$WASABI_BUCKET" --policy "$want" || die "could not set the bucket policy"
   fi
 }
@@ -993,7 +1129,7 @@ host_sync() {
   python3 flasher/serve.py --check-only --flat ${base:+--base-url "$base"} || die "flasher check failed; not publishing"
   local stage files=() dev rel b
   stage=$(mktemp -d); trap 'rm -rf "${stage:-}"; trap - RETURN' RETURN
-  cp -R flasher/index.html flasher/app.mjs flasher/vendor flasher/releases.json "$stage/"
+  cp -R flasher/index.html flasher/app.mjs flasher/update.html flasher/update.mjs flasher/vendor flasher/releases.json "$stage/"
   local factory=() factory_remote=() ota=() ota_local=() ota_base=
   [[ -n $base ]] && ota_base="https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/ota/"
   for dev in $(jq -r '.devices | keys[]' flasher/releases.json); do
@@ -1214,6 +1350,8 @@ customize (takes effect on the next build/resume):
                   (--reset to remove)
   app add <apk> [--cert platform|presigned] [--no-privileged] [--grant-runtime] [--power-save-allowlist]
   app push <Name> [--apk file.apk]   sign with the device's platform key and install over adb (no OS build)
+  app publish <Name> --devices "komodo shiba" [--apk file.apk] [--dry-run]
+                  over-the-air update of a self-updating app (Flock-You), no OS build
   app revert <Name> --wipe           remove a pushed update (back to the OS image's version; wipes app data)
                   bake in an OEM app with system permissions
   app list | app rm <Name>
@@ -1257,7 +1395,7 @@ case $cmd in
   name)     cmd_name "$@" ;;
   wallpaper) python3 branding/wallpaper.py "$@" ;;
   wallpapers) python3 branding/wallpapers.py "$@" ;;
-  app)      case ${1:-} in push|revert) cmd_app_push "$@" ;; *) python3 branding/apps.py "$@" ;; esac ;;
+  app)      case ${1:-} in push|revert) cmd_app_push "$@" ;; publish) cmd_app_publish "$@" ;; *) python3 branding/apps.py "$@" ;; esac ;;
   show)     cmd_show ;;
   flasher)  exec python3 -I flasher/serve.py "$@" ;;
   sizes)    cmd_sizes ;;
