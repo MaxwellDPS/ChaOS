@@ -8,6 +8,7 @@ export const PACKAGE = "com.flockyou";
 const DEVICE_NAMES = { komodo: "Pixel 9 Pro XL", comet: "Pixel 9 Pro Fold", caiman: "Pixel 9 Pro", shiba: "Pixel 8" };
 const STEPS = ["prepare", "connect", "install", "done"];
 const CHUNK = 64 * 1024;
+const SELF_UPDATE_SINCE = 15899;   // 0.1.58, the first version with the App updates screen
 
 // ---------------------------------------------------------------- install (no DOM)
 /** Checks an update file before anything in it reaches the phone's shell. */
@@ -141,6 +142,14 @@ async function guard(fn) {
   } finally { busy = false; document.querySelectorAll("button").forEach((b) => { b.disabled = false; }); }
 }
 
+function finish(text, versionCode) {
+  $("result").textContent = text;
+  $("later").textContent = versionCode >= SELF_UPDATE_SINCE
+    ? "Later versions can install without USB: in Flock-You, open Settings › System › App updates."
+    : "This version can't update itself yet. Come back to this page for the next one.";
+  goTo("done");
+}
+
 async function connect() {
   const usb = AdbDaemonWebUsbDeviceManager.BROWSER;
   await adb?.close().catch(() => {}); adb = null;
@@ -167,8 +176,7 @@ async function connect() {
   feed = checkFeed(await res.json(), phone.device);
   if (feed.versionCode <= phone.versionCode) {
     status(`<strong>${esc(name)} connected.</strong>`, 1);
-    $("result").textContent = `The phone already has the newest version, ${phone.versionName}.`;
-    return goTo("done");
+    return finish(`The phone already has the newest published version, ${phone.versionName}.`, phone.versionCode);
   }
   $("what").innerHTML = `Installs <b>${esc(feed.versionName)}</b> over ${esc(phone.versionName || "nothing")}`
     + ` (${Math.round(feed.apk.size / 1e6)} MB). Scanning stops for a moment while the app restarts.`;
@@ -182,8 +190,7 @@ async function update() {
   const now = await readPhone(adb);
   if (now.versionCode !== feed.versionCode) throw new Error(`the phone reports version ${now.versionName} after the install`);
   status("<strong>Updated.</strong>", 1);
-  $("result").textContent = `Flock-You ${now.versionName} is installed. Open it once to check that scanning is running.`;
-  goTo("done");
+  finish(`Flock-You ${now.versionName} is installed. Open it once to check that scanning is running.`, now.versionCode);
 }
 
 if (typeof document !== "undefined" && $("b-ready")) {
