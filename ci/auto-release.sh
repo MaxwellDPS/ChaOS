@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Unattended releases, run by .github/workflows/auto-release.yml (see docs/auto-release.md).
+# Unattended releases, run by .github/workflows/auto-release.yml and app-release.yml (see
+# docs/auto-release.md).
 #   ci/auto-release.sh setup    write config.env from the CHAOS_CONFIG_ENV secret, install doctl
 #   ci/auto-release.sh check    build or not: new GrapheneOS stable release, retry/monthly limits
 #   ci/auto-release.sh build    fetch the private inputs from the bucket, build every device, publish
+#   ci/auto-release.sh app-check    publish or not: a Flock-You release newer than the live update
+#   ci/auto-release.sh app-publish  download that release, sign it for each device, publish it
 #   ci/auto-release.sh cleanup  always: delete droplets this run left, close the host firewall,
 #                               save the logs to the bucket
 # The repo is public, so its Actions logs are too. Build output goes to logs/, which is copied
@@ -154,7 +157,8 @@ build() {
   publish
 }
 
-publish() {
+# The update host's SSH key, and its firewall opened to this runner (cleanup closes it again).
+open_host() {
   [[ -n ${CHAOS_HOST_ENV:-} && -n ${CHAOS_HOST_SSH_KEY:-} ]] \
     || { echo "::error::secrets CHAOS_HOST_ENV / CHAOS_HOST_SSH_KEY are not set"; exit 1; }
   install -d -m 700 .state-host
@@ -167,6 +171,10 @@ publish() {
   local ip; ip=$(curl -fsS4 https://api.ipify.org); mask "$ip"
   doctl compute firewall add-rules "$HOST_FW_ID" --inbound-rules "protocol:tcp,ports:22,address:$ip/32"
   echo "$ip" > "$FW_FILE"
+}
+
+publish() {
+  open_host
   # Devices this job did not build: put back their published release metadata (from the last
   # host sync), so releases.json keeps them and their files in the bucket are not pruned.
   local pub=$RUNNER_TEMP/published d b j
@@ -190,6 +198,84 @@ publish() {
   say "Published to ${UPDATE_URL}:"
   jq -r '.devices | to_entries[] | "- \(.key): build \(.value.build), GrapheneOS \(.value.gos // "?")"' flasher/releases.json \
     | while read -r l; do say "$l"; done
+}
+
+# ---------------------------------------------------------------- app updates (no OS build)
+APP_NAME=FlockYou
+APP_REPO=${APP_REPO:-MaxwellDPS/Flock-You-Android}
+APP_MAX_TRIES=${APP_MAX_TRIES:-2}   # failed attempts at one release before waiting for a person
+
+# versionName the live update file of device $1 offers ("0.1.59-oem"), empty when there is none.
+# Read from the bucket: Cloudflare may refuse the public copy to a runner.
+app_live() {
+  local pkg code f=$RUNNER_TEMP/live-$1.json
+  pkg=$(jq -r .package "vendor/chaos/apps/$APP_NAME/app.json")
+  code=$(curl -sS --retry 3 -o "$f" -w '%{http_code}' \
+    "https://s3.$WASABI_REGION.wasabisys.com/$WASABI_BUCKET/apps/$pkg/$1.json") || return 1
+  case $code in
+    200) jq -er .versionName "$f" ;;
+    403|404) ;;   # nothing published yet
+    *) return 1 ;;
+  esac
+}
+
+# True when version $1 is newer than $2 (MAJOR.MINOR.PATCH; $2 may be empty).
+newer() { [[ -z $2 || ( $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ) ]]; }
+
+app_check() {
+  cfg
+  local rel tag ver d live need="" tries
+  # Newest plain vX.Y.Z release with an OEM APK. The pre-release *flag* is ignored (every
+  # Flock-You release carries it); a pre-release *version* such as v0.2.0-rc1 is not published.
+  rel=$(gh api "repos/$APP_REPO/releases?per_page=30" --jq '[.[]
+    | select(.draft | not) | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+    | . as $r | .assets[] | select(.name == "'"$APP_NAME"'-oem-\($r.tag_name).apk")
+    | "\($r.tag_name) \(.id) \(.digest // "")"] | .[]' | sort -V -k1,1 | tail -1)
+  [[ -n $rel ]] || { say "No $APP_NAME release with an OEM APK."; out publish=no; return; }
+  tag=${rel%% *}; ver=${tag#v}
+  for d in $DEVICES; do
+    live=$(app_live "$d") || { echo "::error::can't read the live update file of $d"; exit 1; }
+    if newer "$ver" "${live%-oem}"; then need+=" $d"; fi
+  done
+  [[ -n $need ]] || { echo "$APP_NAME $tag is already published for $DEVICES."; out publish=no; return; }
+  tries=$(w s3 cp "s3://$WASABI_BUCKET/ci/app-ledger.tsv" - 2>/dev/null | awk -F'\t' -v t="$tag" '$3 == t' | grep -c . || true)
+  if [[ ${FORCE:-0} != 1 ]] && (( tries >= APP_MAX_TRIES )); then
+    say "Not publishing $APP_NAME $tag: $tries attempts failed. Run the workflow by hand with force to try again."
+    out publish=no; return
+  fi
+  # Only what was built from main: a release can be made from any branch.
+  case $(gh api "repos/$APP_REPO/compare/main...$tag" --jq .status) in
+    identical|behind) ;;
+    *) say "Not publishing $APP_NAME $tag: its commit is not on main."; out publish=no; return ;;
+  esac
+  say "Publishing $APP_NAME $tag for$need."
+  out publish=yes; out "tag=$tag"; out "asset=$(cut -d' ' -f2 <<<"$rel")"; out "digest=$(cut -d' ' -f3 <<<"$rel")"
+}
+
+app_publish() {
+  cfg
+  [[ -n ${CHAOS_KEYS_PASSPHRASE:-} ]] || { echo "::error::secret CHAOS_KEYS_PASSPHRASE is not set"; exit 1; }
+  [[ $APP_TAG =~ ^v[0-9.]+$ && $APP_ASSET =~ ^[0-9]+$ && $APP_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] \
+    || { echo "::error::bad release data"; exit 1; }
+  local ledger apk=$RUNNER_TEMP/$APP_NAME.apk
+  ledger=$(w s3 cp "s3://$WASABI_BUCKET/ci/app-ledger.tsv" - 2>/dev/null || true)
+  printf '%s%s\t%s\t%s\n' "${ledger:+$ledger$'\n'}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RUN_ID" "$APP_TAG" \
+    | w s3 cp --only-show-errors - "s3://$WASABI_BUCKET/ci/app-ledger.tsv"
+  gh api -H "Accept: application/octet-stream" "repos/$APP_REPO/releases/assets/$APP_ASSET" > "$apk"
+  echo "${APP_DIGEST#sha256:}  $apk" | sha256sum -c --quiet || { echo "::error::the APK does not match its release"; exit 1; }
+  mkdir -p secrets logs
+  w s3 cp --only-show-errors "s3://$WASABI_BUCKET/ci/keys.tar.gz.enc" secrets/keys.tar.gz.enc
+  open_host
+  if ! ./chaos app publish "$APP_NAME" --devices "$DEVICES" --apk "$apk" > logs/ci-app-publish.log 2>&1; then
+    grep -E '^(!!|error:)' logs/ci-app-publish.log | scrub | tail -5 || true
+    say "Publishing $APP_NAME $APP_TAG failed. Logs: s3://$WASABI_BUCKET/ci/logs/$RUN_ID/"
+    exit 1
+  fi
+  local d
+  for d in $DEVICES; do
+    [[ $(app_live "$d") == "${APP_TAG#v}"* ]] || { echo "::error::$d does not offer $APP_TAG"; exit 1; }
+  done
+  say "Published $APP_NAME $APP_TAG for $DEVICES."
 }
 
 cleanup() {
@@ -225,5 +311,7 @@ cleanup() {
 
 case ${1:-} in
   setup|check|build|cleanup) "$1" ;;
-  *) echo "usage: ci/auto-release.sh setup|check|build|cleanup" >&2; exit 2 ;;
+  app-check) app_check ;;
+  app-publish) app_publish ;;
+  *) echo "usage: ci/auto-release.sh setup|check|build|app-check|app-publish|cleanup" >&2; exit 2 ;;
 esac

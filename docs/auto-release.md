@@ -49,7 +49,7 @@ which DigitalOcean updates only a few times a day, so a build that just finished
 counted yet.
 
 To stop everything now, use the **Kill switch**: Actions, Kill switch, Run workflow, and type
-`STOP`. This also works from the GitHub mobile app. It disables Auto release, cancels any run
+`STOP`. This also works from the GitHub mobile app. It disables Auto release and App release, cancels any run
 that is queued or in progress, and deletes every droplet tagged `chaos-build`, including builds
 you started by hand. It does not touch the update server or the cache volumes. To turn automatic
 releases back on: Actions, Auto release, Enable workflow. On your own machine, `./chaos nuke`
@@ -59,6 +59,24 @@ To only pause it: Actions, Auto release, the three-dot menu, Disable workflow.
 
 GitHub pauses scheduled workflows in a public repository after 60 days without a commit. It
 sends an email before that happens, and you re-enable the workflow with one click.
+
+## App updates
+
+`.github/workflows/app-release.yml` publishes each new Flock-You release over the air, without an
+OS build and without a droplet. It looks for one every 15 minutes (GitHub often starts scheduled
+runs late) and at once when Flock-You's release workflow starts it. It takes the newest plain
+`vX.Y.Z` release that has a `FlockYou-oem-*.apk` and is newer than the live update file; versions
+such as `v0.2.0-rc1` are skipped. The release's commit must be on Flock-You's `main`, and the APK
+must match the SHA-256 GitHub recorded. Then it runs `./chaos app publish` for komodo and shiba.
+
+A release that asks for a permission the OS image does not grant fails and is tried twice, then
+waits for you: publish it with an OS build, or by hand with `--allow-new-permissions`. Attempts are
+recorded in `ci/app-ledger.tsv` in the bucket. It uses the same `release` environment, so there is
+nothing more to set up here. To hold a release back, disable the workflow before you release.
+
+To start it at once from Flock-You: create a fine-grained GitHub token for this repository only,
+with *Actions: read and write*, and store it as `CHAOS_DISPATCH_TOKEN` in Flock-You's secrets.
+Without it, updates go out on the schedule.
 
 ## Setup
 
@@ -81,7 +99,7 @@ sends an email before that happens, and you re-enable the workflow with one clic
 ## Security
 
 With this workflow on, anyone who can change the workflow on `main` or read the `release`
-environment's secrets can sign an OTA that your phones install. That means your GitHub account
+environment's secrets can sign an OTA or an app update that your phones install. That means your GitHub account
 and any token with admin or `workflow` rights on this repository. Protect `main`, use 2FA, and
 do not give other people write access. To put a person back in the loop, add yourself as a
 required reviewer of the `release` environment (Settings, Environments, release). Each build

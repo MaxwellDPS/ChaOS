@@ -1,6 +1,7 @@
 # Emergency stop for automatic releases: run it from Actions (also in the GitHub mobile app).
-# 1. Disables the Auto release workflow, so no new run starts (re-enable it from Actions).
-# 2. Cancels any Auto release run that is queued or in progress.
+# 1. Disables the Auto release and App release workflows, so no new run starts (re-enable them
+#    from Actions).
+# 2. Cancels any run of either that is queued or in progress.
 # 3. Deletes every droplet tagged chaos-build, including builds started by hand.
 # The update server (tag chaos-host) and the build cache volumes are not touched.
 name: Kill switch
@@ -26,18 +27,24 @@ jobs:
       GH_REPO: ${{ github.repository }}
       DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
     steps:
-      - name: Disable Auto release
+      - name: Disable Auto release and App release
         run: |
-          gh api -X PUT "repos/$GH_REPO/actions/workflows/auto-release.yml/disable" || true
-          state=$(gh api "repos/$GH_REPO/actions/workflows/auto-release.yml" -q .state)
-          echo "Auto release: $state"
-          [[ $state == disabled* ]]
+          for wf in auto-release.yml app-release.yml; do
+            gh api -X PUT "repos/$GH_REPO/actions/workflows/$wf/disable" || true
+          done
+          for wf in auto-release.yml app-release.yml; do
+            state=$(gh api "repos/$GH_REPO/actions/workflows/$wf" -q .state)
+            echo "$wf: $state"
+            [[ $state == disabled* ]]
+          done
 
-      - name: Cancel Auto release runs
+      - name: Cancel release runs
         if: always()
         run: |
-          for s in queued in_progress waiting pending; do
-            gh run list --workflow auto-release.yml --status "$s" --json databaseId -q '.[].databaseId'
+          for wf in auto-release.yml app-release.yml; do
+            for s in queued in_progress waiting pending; do
+              gh run list --workflow "$wf" --status "$s" --json databaseId -q '.[].databaseId'
+            done
           done | sort -u | while read -r id; do
             echo "cancelling run $id"; gh run cancel "$id" || true
           done
