@@ -117,7 +117,7 @@
 <body>
   <main>
     <h1>Update Flock-You</h1>
-    <p class="lede">Installs the latest Flock-You on a Pixel 8 or Pixel 9 Pro XL running ChaOS, over USB. Your data and settings stay. Needs Chrome or Edge on a computer.</p>
+    <p class="lede">Installs the latest Flock-You on a Pixel 8 or Pixel 9 Pro XL running ChaOS, over USB. Your data and settings stay. Needs Chrome or Edge on a computer, or Chrome on a second Android phone.</p>
     <div class="error" id="error" role="alert"></div>
 
     <ol class="steps">
@@ -126,8 +126,9 @@
         <div class="body">
           <ul>
             <li>In Settings › About phone, tap <b>Build number</b> 7 times. Then turn on <b>USB debugging</b> in Settings › System › Developer options.</li>
-            <li>Unlock the phone and plug it into this computer.</li>
-            <li>Quit Android Studio and run <code>adb kill-server</code> if you use <code>adb</code>, since it claims the USB connection.</li>
+            <li>Unlock the phone and plug it into this device.</li>
+            <li>Using a second Android phone? Connect the two with a USB-C cable that carries data. If the Pixel isn't found, open the USB notification on either phone and make <b>this</b> phone the one that controls USB.</li>
+            <li>On a computer, quit Android Studio and run <code>adb kill-server</code> if you use <code>adb</code>, since it claims the USB connection.</li>
           </ul>
           <button id="b-ready">The phone is plugged in</button>
         </div>

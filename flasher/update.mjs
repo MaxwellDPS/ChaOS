@@ -145,7 +145,7 @@ async function guard(fn) {
 function finish(text, versionCode) {
   $("result").textContent = text;
   $("later").textContent = versionCode >= SELF_UPDATE_SINCE
-    ? "Later versions can install without USB: in Flock-You, open Settings › System › App updates."
+    ? "Come back to this page for later versions. Updating inside the app starts working after the next ChaOS system update."
     : "This version can't update itself yet. Come back to this page for the next one.";
   goTo("done");
 }
@@ -156,7 +156,7 @@ async function connect() {
   const picked = await usb.requestDevice();
   if (!picked) throw Object.assign(new Error("no phone picked"), { name: "NotFoundError" });
   const connection = await picked.connect();
-  status("<strong>Tap Allow on the phone.</strong> It asks whether to trust this computer.");
+  status("<strong>Tap Allow on the phone.</strong> It asks whether to trust this device for USB debugging.");
   adb = new Adb(await AdbDaemonTransport.authenticate({
     serial: picked.serial, connection, credentialStore: new AdbWebCredentialStore("ChaOS updater"),
   }));
@@ -186,7 +186,11 @@ async function connect() {
 
 async function update() {
   if (!adb) { goTo("connect"); throw new Error("the phone is not connected"); }
-  await install(adb, feed, (label, p) => status(`<strong>${label}</strong>… ${Math.round(p * 100)}%`, p));
+  // A second phone running this page must not go to sleep half way. Not every browser has it.
+  const awake = await navigator.wakeLock?.request("screen").catch(() => null);
+  try {
+    await install(adb, feed, (label, p) => status(`<strong>${label}</strong>… ${Math.round(p * 100)}%`, p));
+  } finally { await awake?.release().catch(() => {}); }
   const now = await readPhone(adb);
   if (now.versionCode !== feed.versionCode) throw new Error(`the phone reports version ${now.versionName} after the install`);
   status("<strong>Updated.</strong>", 1);
@@ -199,7 +203,7 @@ if (typeof document !== "undefined" && $("b-ready")) {
   $("b-install").onclick = () => guard(update);
   if (!navigator.usb) {
     document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-    $("error").innerHTML = "This browser has no WebUSB. Use Chrome or Edge on a computer.";
+    $("error").innerHTML = "This browser has no WebUSB. Use Chrome or Edge on a computer, or Chrome on a second Android phone.";
     $("error").classList.add("show");
   }
 }
