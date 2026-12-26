@@ -375,9 +375,11 @@ cmd_app_push() {
     "${A[@]}" install -r "$tmp/signed.apk" \
       || die "install failed (INSTALL_FAILED_UPDATE_INCOMPATIBLE = other keys; 'fs-verity not set up' = a presigned APK needs its .idsig)"
   fi
-  "${A[@]}" shell dumpsys package "$pkg" | grep -m1 -E 'codePath=' | sed 's/^ */installed: /'
-  local missing
-  missing=$("${A[@]}" shell dumpsys package "$pkg" | grep -E 'permission\.[A-Z_]+: granted=false' | sed 's/^ *//; s/: granted=false.*//' | sort -u)
+  # Read once and allow for no match: under pipefail an empty grep would end the script here.
+  local state missing
+  state=$("${A[@]}" shell dumpsys package "$pkg") || die "installed, but the phone did not answer the check"
+  awk '/codePath=/ && !n++ { sub(/^ */, "installed: "); print }' <<<"$state"
+  missing=$({ grep -E 'permission\.[A-Z_]+: granted=false' <<<"$state" || true; } | sed 's/^ *//; s/: granted=false.*//' | sort -u)
   if [[ -n $missing ]]; then
     echo "!! not granted (new privileged permissions need the OS image's allowlist: rebuild the OS):"
     echo "$missing" | sed 's/^/!!   /'
